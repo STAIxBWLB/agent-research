@@ -1,3 +1,4 @@
+import { applyEntry, EntryRefusal, HOSTS, planEntry, readEntryReceipt, resolveHostPaths, undoEntry, type EntryPlan, type EntryTarget, type RefusalCode } from "@staix/agent-hosts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -11,13 +12,11 @@ export type SetupTarget = AgentSetupTarget | "console";
 export type SetupMode = "dry-run" | "apply" | "undo";
 export interface McpEntry { command: string; args: string[] }
 export interface ConsoleManifest { api: 1; tool: "ares"; module: string; sha256: string }
-type SetupEntry = McpEntry | ConsoleManifest;
-interface Host { target: SetupTarget; file: string; key: string; format: "json" | "toml" | "manifest" }
-export interface SetupAction { target: SetupTarget; file: string; entry: string; receipt: string; lock: string; change: "add" | "replace" | "unchanged" | "restore" | "remove" | "none" | "refused"; receiptChange: "add" | "replace" | "remove" | "none"; reason?: string }
+export interface SetupAction { target: SetupTarget; file: string; entry: string; receipt: string; lock: string; change: "add" | "replace" | "unchanged" | "restore" | "remove" | "none" | "refused"; receiptChange: "add" | "replace" | "remove" | "none"; reason?: string; code?: RefusalCode }
 export interface SetupReport { mode: SetupMode; applied: boolean; root: string; entry: McpEntry; actions: SetupAction[]; notes: string[]; console?: ConsoleManifest }
-interface Receipt { v: 1; target: SetupTarget; file: string; existed: boolean; keyExisted: boolean; priorPresent: boolean; prior?: unknown; priorToml?: string; installed: SetupEntry }
-interface Plan { host: Host; action: SetupAction; before: string | null; after: string | null; receiptBefore: string | null; receiptAfter: string | null }
-export const SETUP_CONFIG_BYTES = 4 * 1024 * 1024, SETUP_RECEIPT_BYTES = 8 * 1024 * 1024;
+interface Receipt { v: 1; target: "console"; file: string; existed: boolean; keyExisted: boolean; priorPresent: boolean; prior?: unknown; installed: ConsoleManifest }
+interface Plan { file: string; action: SetupAction; before: string | null; after: string | null; receiptBefore: string | null; receiptAfter: string | null }
+const SETUP_CONFIG_BYTES = 4 * 1024 * 1024, SETUP_RECEIPT_BYTES = 8 * 1024 * 1024;
 const OWN_ROOT = fileURLToPath(new URL("..", import.meta.url));
 class SetupError extends Error {}
 function fail(message: string, nextStep = "correct the config or restore its setup receipt, then rerun ares setup"): never { throw new SetupError(`setup: ${message}; ${nextStep}`); }
@@ -63,100 +62,10 @@ function write(file: string, value: string | null, max: number, privateFile = fa
   guard(file); writeAtomic(file, value, max, mode);
 }
 function record(value: unknown): Record<string, unknown> { if (!plain(value)) fail("config must contain an object"); return value; }
-function document(host: Host, source: string | null): Record<string, unknown> {
-  if (source === null) return {};
-  try { return record(host.format === "toml" ? Bun.TOML.parse(source) : JSON.parse(source)); }
-  catch { fail(`invalid ${host.format.toUpperCase()}; fix ${host.file} before applying setup`); }
-}
-function entry(host: Host, source: string | null): unknown { if (host.format === "manifest") return source === null ? undefined : document(host, source); const doc = document(host, source); return doc[host.key] === undefined ? undefined : record(doc[host.key]).ares; }
-function hosts(env: NodeJS.ProcessEnv, cwd: string): Record<AgentSetupTarget, Host> {
-  const home = absolute(env.HOME?.trim() || homedir(), "HOME");
-  const dir = (key: string, fallback: string) => absolute(env[key]?.trim() || join(home, fallback), key);
-  const json = (target: AgentSetupTarget, file: string, key = "mcpServers"): Host => ({ target, file, format: "json", key });
-  return {
-    claude: json("claude", env.CLAUDE_CONFIG_DIR?.trim() ? join(dir("CLAUDE_CONFIG_DIR", ".claude"), ".claude.json") : join(home, ".claude.json")),
-    codex: { target: "codex", file: join(dir("CODEX_HOME", ".codex"), "config.toml"), format: "toml", key: "mcp_servers" },
-    kimi: json("kimi", join(dir("KIMI_CODE_HOME", ".kimi-code"), "mcp.json")),
-    pi: json("pi", join(dir("PI_CODING_AGENT_DIR", ".pi/agent"), "mcp.json")),
-    qwen: json("qwen", join(dir("QWEN_HOME", ".qwen"), "settings.json")),
-    jcode: json("jcode", join(dir("JCODE_HOME", ".jcode"), "mcp.json"), "servers"),
-    agy: json("agy", join(absolute(cwd, "cwd"), ".agents", "mcp_config.json")),
-  };
-}
-/** Header/key handling follows vmem setup; Bun decodes quoted keys instead of a second TOML decoder. */
-function tomlKey(raw: string): string[] | undefined {
-  const pattern = /\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*(?:\.|$)/y, parts: string[] = [];
-  while (pattern.lastIndex < raw.length) {
-    const match = pattern.exec(raw); if (!match) return undefined;
-    const token = match[1]!;
-    try { parts.push(token.startsWith('"') || token.startsWith("'") ? record(Bun.TOML.parse(`key = ${token}`)).key as string : token); } catch { return undefined; }
-  }
-  return parts;
-}
-function header(line: string): string | undefined {
-  line = line.replace(/\r?\n$/, "");
-  const match = /^\s*(\[\[?)/.exec(line); if (!match) return undefined;
-  let quote = "", index = match[0].length;
-  for (; index < line.length; index++) {
-    const char = line[index]!;
-    if (quote) { if (char === "\\" && quote === '"') index++; else if (char === quote) quote = ""; }
-    else if (char === '"' || char === "'") quote = char;
-    else if (char === "]") break;
-  }
-  const close = match[1] === "[[" ? "]]" : "]";
-  return !quote && line.startsWith(close, index) && /^\s*(?:#.*)?$/.test(line.slice(index + close.length)) ? line.slice(match[0].length, index).trim() : undefined;
-}
-/** Multiline strings may contain apparent table headers; never treat those lines as config entries. */
-function spans(lines: string[]): [number, number][] {
-  const result: [number, number][] = [], comments: boolean[] = []; let start = -1, quote = "";
-  for (let i = 0; i <= lines.length; i++) {
-    const line = lines[i], name = line !== undefined && !quote ? header(line) : undefined;
-    comments[i] = !quote && line?.trim().startsWith("#") === true;
-    if (i === lines.length || name !== undefined) {
-      if (start >= 0) { let stop = i; while (stop > start && (!lines[stop - 1]!.trim() || comments[stop - 1])) stop--; result.push([start, stop]); start = -1; }
-      const key = name === undefined ? undefined : tomlKey(name); if (key?.[0] === "mcp_servers" && key[1] === "ares") start = i;
-    }
-    for (let pos = 0; line !== undefined && pos < line.length; pos++) {
-      const char = line[pos]!;
-      if (!quote && char === "#") break;
-      if (quote && char === "\\" && quote[0] === '"') { pos++; continue; }
-      if (quote.length === 3 && line.startsWith(quote, pos)) { const end = quote[0]!; while (line[pos + 1] === end) pos++; quote = ""; }
-      else if (quote.length === 1 && char === quote) quote = "";
-      else if (!quote && (char === '"' || char === "'")) { quote = line.startsWith(char.repeat(3), pos) ? char.repeat(3) : char; pos += quote.length - 1; }
-    }
-  }
-  return result;
-}
-const linesOf = (source: string): string[] => source.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-function priorToml(source: string | null): string | undefined {
-  const lines = linesOf(source ?? ""), owned = spans(lines);
-  return owned.length ? owned.map(([start, stop]) => lines.slice(start, stop).join("")).join("") : undefined;
-}
-function put(host: Host, source: string | null, value: unknown, rawToml?: string, keepKey = false): string {
-  if (host.format === "manifest") return JSON.stringify(value ?? {}, null, 2) + "\n";
-  if (host.format === "json") {
-    const doc = document(host, source), servers = { ...record(doc[host.key] ?? {}) };
-    if (value === undefined) delete servers.ares; else servers.ares = value;
-    if (Object.keys(servers).length || keepKey) doc[host.key] = servers; else delete doc[host.key];
-    return JSON.stringify(doc, null, source && /\n(\t| +)"/.exec(source)?.[1] || "  ") + "\n";
-  }
-  const newline = source?.includes("\r\n") ? "\r\n" : "\n", lines = linesOf(source ?? ""), owned = spans(lines);
-  let block = rawToml ?? "";
-  if (value !== undefined && rawToml === undefined) {
-    const target = record(value);
-    block = `[mcp_servers.ares]${newline}command = ${JSON.stringify(target.command)}${newline}args = ${JSON.stringify(target.args)}${newline}`;
-  }
-  if (owned.length) {
-    for (const [start, stop] of [...owned].reverse()) lines.splice(start, stop - start);
-    lines.splice(owned[0]![0], 0, block);
-  } else if (block) {
-    const prefix = (source ?? "").endsWith("\n") || !source ? "" : newline;
-    lines.push(prefix + (source ? newline : "") + block);
-  }
-  const output = lines.join("");
-  try { const parsed = document(host, output); if (!isDeepStrictEqual(parsed.mcp_servers === undefined ? undefined : record(parsed.mcp_servers).ares, rawToml === undefined ? value : entry(host, rawToml))) throw new Error(); }
-  catch { fail("TOML entry cannot be edited safely; convert inline/dotted ares settings to [mcp_servers.ares] tables first"); }
-  return output;
+function manifest(file: string, source: string | null): Record<string, unknown> | undefined {
+  if (source === null) return undefined;
+  try { return record(JSON.parse(source)); }
+  catch { fail(`invalid JSON; fix ${file} before applying setup`); }
 }
 function install(root: string): string {
   const requested = absolute(root, "--root");
@@ -169,44 +78,45 @@ function install(root: string): string {
   try { if (!lstatSync(bootstrap).isFile()) throw new Error(); } catch { fail("install root has no regular bin/ares.js", "select or reinstall an intact agent-research release root"); }
   return location;
 }
-function validInstalled(host: Host, value: unknown): boolean {
-  if (!plain(value)) return false;
-  return host.format === "manifest"
-    ? value.api === 1 && value.tool === "ares" && typeof value.module === "string" && isAbsolute(value.module) && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256)
-    : typeof value.command === "string" && Array.isArray(value.args) && value.args.every(arg => typeof arg === "string");
-}
-function receipt(source: string | null, host: Host): Receipt | undefined {
+function receipt(source: string | null, file: string): Receipt | undefined {
   if (source === null) return undefined;
   let raw: unknown; try { raw = JSON.parse(source); } catch { fail("receipt must be valid JSON"); }
-  if (!plain(raw) || raw.v !== 1 || raw.target !== host.target || raw.file !== host.file || typeof raw.existed !== "boolean" || typeof raw.keyExisted !== "boolean" || typeof raw.priorPresent !== "boolean"
-    || !validInstalled(host, raw.installed)
+  const installed = plain(raw) ? raw.installed : undefined;
+  if (!plain(raw) || raw.v !== 1 || raw.target !== "console" || raw.file !== file || typeof raw.existed !== "boolean" || typeof raw.keyExisted !== "boolean" || typeof raw.priorPresent !== "boolean"
+    || !plain(installed) || installed.api !== 1 || installed.tool !== "ares" || typeof installed.module !== "string" || !isAbsolute(installed.module)
+    || typeof installed.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(installed.sha256)
     || (raw.priorPresent && !Object.hasOwn(raw, "prior")) || (raw.priorToml !== undefined && typeof raw.priorToml !== "string")) fail("unsupported, malformed or foreign setup receipt");
   return raw as unknown as Receipt;
 }
-function plan(host: Host, receiptPath: string, mode: SetupMode, desired: SetupEntry, ownsLock = false): Plan {
-  const action: SetupAction = { target: host.target, file: host.file, entry: host.format === "manifest" ? "console plugin manifest" : `${host.key}.ares`, receipt: receiptPath, lock: `${host.file}.ares-setup.lock`, change: "none", receiptChange: "none" };
-  if (host.format === "manifest") privateDirectory(dirname(host.file));
+function plan(file: string, receiptPath: string, mode: SetupMode, desired?: ConsoleManifest, ownsLock = false): Plan {
+  const action: SetupAction = { target: "console", file, entry: "console plugin manifest", receipt: receiptPath, lock: `${file}.ares-setup.lock`, change: "none", receiptChange: "none" };
+  privateDirectory(dirname(file));
   guard(action.lock);
   if (!ownsLock && existsSync(action.lock)) setupLockRefusal(action.lock);
-  const before = read(host.file, SETUP_CONFIG_BYTES), receiptBefore = read(receiptPath, SETUP_RECEIPT_BYTES), prior = receipt(receiptBefore, host), current = entry(host, before);
-  const result: Plan = { host, action, before, after: before, receiptBefore, receiptAfter: receiptBefore };
+  const before = read(file, SETUP_CONFIG_BYTES), receiptBefore = read(receiptPath, SETUP_RECEIPT_BYTES), prior = receipt(receiptBefore, file), current = manifest(file, before);
+  const result: Plan = { file, action, before, after: before, receiptBefore, receiptAfter: receiptBefore };
   if (mode === "undo") {
     if (!prior) return result;
     if (!isDeepStrictEqual(current, prior.installed)) fail("ares entry changed since apply; keep the user edit and reconcile the receipt manually before undo");
-    result.after = put(host, before, prior.priorPresent ? prior.prior : undefined, prior.priorToml, prior.keyExisted);
-    if (!prior.existed && isDeepStrictEqual(document(host, result.after), {})) result.after = null;
-    result.receiptAfter = null; action.change = prior.priorPresent ? "restore" : "remove"; action.receiptChange = "remove"; return result;
+    result.after = prior.existed || prior.priorPresent ? JSON.stringify(prior.prior ?? {}, null, 2) + "\n" : null;
+    result.receiptAfter = null;
+    action.change = prior.priorPresent ? "restore" : "remove";
+    action.receiptChange = "remove";
+    return result;
   }
-  if (isDeepStrictEqual(current, desired) && (host.format !== "manifest" || !privateModesNeeded(host.file))) { action.change = "unchanged"; return result; }
-  const original = prior?.priorToml === undefined ? prior?.priorPresent ? prior.prior : undefined : entry(host, prior.priorToml);
+  if (!desired) fail("missing console manifest");
+  if (isDeepStrictEqual(current, desired) && !privateModesNeeded(file)) { action.change = "unchanged"; return result; }
+  const original = prior?.priorPresent ? prior.prior : undefined;
   if (prior && !isDeepStrictEqual(current, prior.installed) && !isDeepStrictEqual(current, original)) fail("ares entry changed since apply; reconcile it before replacing the installed root");
-  result.after = put(host, before, desired);
-  const saved: Receipt = prior ?? { v: 1, target: host.target, file: host.file, existed: before !== null, keyExisted: Object.hasOwn(document(host, before), host.key), priorPresent: current !== undefined,
-    ...(current === undefined ? {} : { prior: current }), ...(host.format === "toml" && current !== undefined ? { priorToml: priorToml(before) } : {}), installed: desired };
+  result.after = JSON.stringify(desired, null, 2) + "\n";
+  const saved: Receipt = prior ?? { v: 1, target: "console", file, existed: before !== null, keyExisted: Object.hasOwn(current ?? {}, ""), priorPresent: current !== undefined,
+    ...(current === undefined ? {} : { prior: current }), installed: desired };
   result.receiptAfter = JSON.stringify({ ...saved, installed: desired }, null, 2) + "\n";
   assertWritable(result.receiptAfter, SETUP_RECEIPT_BYTES, "setup receipt");
-  assertWritable(result.after, SETUP_CONFIG_BYTES, "client config");
-  action.change = current === undefined ? "add" : "replace"; action.receiptChange = receiptBefore === null ? "add" : "replace"; return result;
+  assertWritable(result.after, SETUP_CONFIG_BYTES, "console manifest");
+  action.change = current === undefined ? "add" : "replace";
+  action.receiptChange = receiptBefore === null ? "add" : "replace";
+  return result;
 }
 /** Per-config, not per-family, so two family homes cannot race on the same client file. */
 function acquireSetupLock(file: string): () => void {
@@ -216,38 +126,113 @@ function acquireSetupLock(file: string): () => void {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") setupLockRefusal(file); throw error; }
   return () => { try { closeSync(fd); } finally { unlinkSync(file); } };
 }
+function refuseAction(action: SetupAction, error: unknown): void {
+  action.change = "refused";
+  action.reason = error instanceof EntryRefusal
+    ? `setup: ${error.reason}; correct the config or restore its setup receipt, then rerun ares setup`
+    : failureReason(error);
+  if (error instanceof EntryRefusal) action.code = error.code;
+}
+
+interface HostSetup {
+  action: SetupAction;
+  selection: EntryTarget & { receiptDir: string };
+  preview?: EntryPlan;
+}
+
+function inspectHost(item: HostSetup, mode: SetupMode, desired: McpEntry, ownsLock = false): boolean {
+  const { action, selection } = item;
+  const refusal = selection.paths.refusals.find(row => row.host === selection.host);
+  if (refusal) throw new EntryRefusal(refusal.code, refusal.reason, { file: refusal.file });
+  guard(action.lock);
+  if (!ownsLock && existsSync(action.lock)) setupLockRefusal(action.lock);
+  guard(action.file);
+  guard(action.receipt);
+  const legacyPath = join(selection.receiptDir, `${selection.host}-${sha256(action.file).slice(0, 16)}.json`);
+  guard(legacyPath);
+  const saved = readEntryReceipt(selection);
+  if (mode === "undo") {
+    if (saved) action.receipt = saved.receipt;
+    action.receiptChange = saved ? "remove" : "none";
+    return saved !== undefined;
+  }
+  const preview = planEntry({ ...selection, entry: { ...desired } });
+  if (preview.change === "refused") throw new EntryRefusal(preview.code, preview.reason, { file: preview.file });
+  item.preview = preview;
+  action.change = preview.change;
+  if (saved && !saved.legacy) action.receipt = saved.receipt;
+  action.receiptChange = "none";
+  if (preview.change !== "unchanged" || saved?.legacy || saved?.pending) {
+    action.receiptChange = saved ? "replace" : "add";
+  }
+  return action.receiptChange !== "none";
+}
+
 /** Agent setup only. Console dispatch is deliberately separate for the plugin integration. */
 export function runSetup(target: string, mode: SetupMode, options: { env: NodeJS.ProcessEnv; cwd?: string; root?: string }): SetupReport {
   if (target === "console") return consoleManifest(mode, options.env, options.root ?? OWN_ROOT, options.root !== undefined);
   if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target)) fail("unknown target", `use ${SETUP_TARGETS.join("|")}|all|console`);
   if (!["dry-run", "apply", "undo"].includes(mode)) fail("unsupported setup mode", "choose dry-run, apply or undo and rerun ares setup");
   const env = options.env, root = install(options.root ?? OWN_ROOT), desired: McpEntry = { command: "bun", args: ["--smol", join(root, "bin", "ares.js"), "mcp"] };
-  const table = hosts(env, options.cwd ?? process.cwd()), family = absolute(env.AGENTHUB_HOME?.trim() || join(absolute(env.HOME?.trim() || homedir(), "HOME"), ".agenthub"), "AGENTHUB_HOME");
-  const targets = target === "all" ? SETUP_TARGETS.filter(name => name !== "agy") : [target as AgentSetupTarget], plans: Plan[] = [];
+  const home = absolute(env.HOME?.trim() || homedir(), "HOME");
+  const family = absolute(env.AGENTHUB_HOME?.trim() || join(home, ".agenthub"), "AGENTHUB_HOME");
+  const receiptDir = join(family, "research", "setup");
+  const targets = target === "all" ? SETUP_TARGETS.filter(name => name !== "agy") : [target as AgentSetupTarget];
+  const paths = resolveHostPaths({ env, home, hosts: targets, redirectManagedProfiles: false,
+    ...(target === "agy" ? { scopes: ["project"], workspaceRoot: absolute(options.cwd ?? process.cwd(), "cwd") } : {}) });
   const report: SetupReport = { mode, applied: false, root, entry: desired, actions: [], notes: target === "all" ? ["all covers user-level clients; run ares setup agy from its workspace separately"] : [] };
-  for (const name of targets) {
-    const host = table[name], receiptPath = join(family, "research", "setup", `${name}-${sha256(host.file).slice(0, 16)}.json`);
-    try { const item = plan(host, receiptPath, mode, desired); plans.push(item); report.actions.push(item.action); }
-    catch (error) { report.actions.push({ target: name, file: host.file, entry: host.format === "manifest" ? "console plugin manifest" : `${host.key}.ares`, receipt: receiptPath, lock: `${host.file}.ares-setup.lock`, change: "refused", receiptChange: "none", reason: failureReason(error) }); }
+  const items = targets.map(host => {
+    const format = HOSTS[host].format;
+    const entry = `${format.kind === "toml" ? format.table.join(".") : format.key}.ares`;
+    const file = paths.paths[host]?.[0] ?? "";
+    // The package exposes receipt paths after a receipt exists. Use its documented filename for preview.
+    const receiptPath = file ? join(receiptDir, `entry-${sha256(JSON.stringify([file, "ares"]))}.json`) : "";
+    const action: SetupAction = { target: host, file, entry, receipt: receiptPath, lock: file ? `${file}.ares-setup.lock` : "", change: "none", receiptChange: "none" };
+    const item: HostSetup = { action, selection: { host, paths, name: "ares", receiptDir } };
+    try { inspectHost(item, mode, desired); }
+    catch (error) { refuseAction(action, error); }
+    report.actions.push(action);
+    return item;
+  });
+  if (mode === "dry-run" || report.actions.some(action => action.change === "refused")) return report;
+  for (const item of items) {
+    const { action, selection } = item;
+    if (action.receiptChange === "none") continue;
+    let release: (() => void) | undefined;
+    try {
+      release = acquireSetupLock(action.lock);
+      if (!inspectHost(item, mode, desired, true)) continue;
+      const result = mode === "undo" ? undoEntry(selection) : applyEntry(item.preview!, { receiptDir, env });
+      if (result.code !== "no-receipt") report.applied = true;
+      if (result.legacy) {
+        const retired = mode === "undo" ? result.receipt : result.supersedes;
+        if (retired) { guard(retired); unlinkSync(retired); }
+      }
+      action.receipt = result.receipt;
+      action.change = result.change === "restored" ? "restore" : result.change === "removed" ? "remove"
+        : mode === "undo" ? "none" : result.change;
+      if (result.code === "no-receipt") action.receiptChange = "none";
+    } catch (error) { refuseAction(action, error); break; }
+    finally { release?.(); }
   }
-  return executePlans(plans, mode, desired, report);
+  return report;
 }
-function executePlans(plans: Plan[], mode: SetupMode, desired: SetupEntry, report: SetupReport): SetupReport {
+function executePlans(plans: Plan[], mode: SetupMode, desired: ConsoleManifest | undefined, report: SetupReport): SetupReport {
   if (mode === "dry-run" || report.actions.some(action => action.change === "refused")) return report;
   for (let item of plans) {
     if (["none", "unchanged"].includes(item.action.change)) continue;
     let release: (() => void) | undefined;
     try {
       release = acquireSetupLock(item.action.lock);
-      const fresh = plan(item.host, item.action.receipt, mode, desired, true);
+      const fresh = plan(item.file, item.action.receipt, mode, desired, true);
       Object.assign(item.action, fresh.action); item = { ...fresh, action: item.action };
       if (["none", "unchanged"].includes(item.action.change)) continue;
-      if (read(item.host.file, SETUP_CONFIG_BYTES) !== item.before || read(item.action.receipt, SETUP_RECEIPT_BYTES) !== item.receiptBefore) fail("config or receipt changed during setup; rerun preview before applying");
+      if (read(item.file, SETUP_CONFIG_BYTES) !== item.before || read(item.action.receipt, SETUP_RECEIPT_BYTES) !== item.receiptBefore) fail("config or receipt changed during setup; rerun preview before applying");
       // Receipt is durable before apply changes client config. Undo keeps the receipt until restoration succeeds.
       if (mode === "apply") write(item.action.receipt, item.receiptAfter, SETUP_RECEIPT_BYTES);
       try {
-        if (read(item.host.file, SETUP_CONFIG_BYTES) !== item.before) fail("client config changed after receipt creation; rerun preview before applying");
-        write(item.host.file, item.after, SETUP_CONFIG_BYTES, item.host.format === "manifest");
+        if (read(item.file, SETUP_CONFIG_BYTES) !== item.before) fail("client config changed after receipt creation; rerun preview before applying");
+        write(item.file, item.after, SETUP_CONFIG_BYTES, true);
       }
       catch (error) { if (mode === "apply" && read(item.action.receipt, SETUP_RECEIPT_BYTES) === item.receiptAfter) write(item.action.receipt, item.receiptBefore, SETUP_RECEIPT_BYTES); throw error; }
       if (mode === "undo") write(item.action.receipt, null, SETUP_RECEIPT_BYTES);
@@ -275,7 +260,7 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv, request
   if (!["dry-run", "apply", "undo"].includes(mode)) fail("unsupported setup mode", "choose dry-run, apply or undo and rerun ares setup");
   const root = install(requestedRoot), module = join(root, "src", "ui", "plugin.ts");
   const mcp: McpEntry = { command: "bun", args: ["--smol", join(root, "bin", "ares.js"), "mcp"] };
-  let desired: SetupEntry = mcp;
+  let desired: ConsoleManifest | undefined;
   if (mode !== "undo") {
     guard(module, false);
     let bytes: Buffer;
@@ -287,10 +272,10 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv, request
   if (versioned && (typeof version !== "string" || version.length > 64 || !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+][0-9A-Za-z.+-]{1,40})?$/.test(version))) fail("release version cannot name a console registration", "use an agent-research root with a semantic package version: three 1..9-digit parts, optional -/+ suffix of 1..40 characters from 0-9A-Za-z.+-, and at most 64 characters total");
   const family = absolute(env.AGENTHUB_HOME?.trim() || join(absolute(env.HOME?.trim() || homedir(), "HOME"), ".agenthub"), "AGENTHUB_HOME");
   const file = join(family, "console", "plugins", versioned ? `ares@${version}.json` : "ares.json");
-  const host: Host = { target: "console", file, key: "", format: "manifest" }, receiptPath = join(family, "research", "setup", `console-${sha256(file).slice(0, 16)}.json`);
-  const report: SetupReport = { mode, applied: false, root, entry: mcp, ...(mode === "undo" ? {} : { console: desired as ConsoleManifest }), actions: [], notes: ["Registers only the ares console plugin; restart the console to load changed code."] };
+  const receiptPath = join(family, "research", "setup", `console-${sha256(file).slice(0, 16)}.json`);
+  const report: SetupReport = { mode, applied: false, root, entry: mcp, ...(mode === "undo" ? {} : { console: desired }), actions: [], notes: ["Registers only the ares console plugin; restart the console to load changed code."] };
   let item: Plan;
-  try { item = plan(host, receiptPath, mode, desired); }
+  try { item = plan(file, receiptPath, mode, desired); }
   catch (error) { report.actions.push({ target: "console", file, entry: "console plugin manifest", receipt: receiptPath, lock: `${file}.ares-setup.lock`, change: "refused", receiptChange: "none", reason: failureReason(error) }); return report; }
   report.actions.push(item.action); return executePlans([item], mode, desired, report);
 }
