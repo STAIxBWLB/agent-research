@@ -2,25 +2,34 @@
 
 ## Unreleased
 
-- MCP host setup (#207) and the MCP stdio core (#171) now require Bun 1.4.4 or newer, up from 1.4.2: `@staix/agent-hosts` 0.2.0 and `@staix/mcp-stdio` 0.4.0 both declare `bun >=1.4.4`. The runtime and setup receipt compatibility changes require release 0.6.0.
-- Host MCP receipts under `$AGENTHUB_HOME/research/setup/` now use `entry-<sha256>.json`. A successful apply that migrates a legacy receipt deletes the superseded `<host>-<hash>.json` file. The new version can still undo an existing legacy receipt directly.
-- Undo now consumes the receipt and leaves the configuration as-is if the user already removed the installed MCP entry. Previously this was refused. Host setup refusals from the shared package now include a stable `code` in CLI JSON and MCP results, such as `empty-override` for an explicitly empty `JCODE_HOME`.
-- **N-1 (0.5.0)** Version 0.5.0 cannot find host receipts written or migrated by 0.6.0, so its `ares setup <target> --undo` makes no change for those entries.
-- MCP stdio core (#171): `ares mcp` now runs on `@staix/mcp-stdio`, pinned exactly to 0.4.0. `src/mcp.ts` keeps only the ares options (128 KiB frames, 2 MiB results, the 65536-character default string bound and the failure text) and calls the package's `serve`. The local JSON-RPC loop, protocol negotiation and argument validator are deleted. The package transcripts (`core`, `agent-research`, `agent-research-protocol`, `agent-research-handler`) run in the test suite. Behaviour changes, each recorded in the package's `fixtures/v1/DIVERGENCES.md`:
-  - `agent-research-overflow`: the frame-bound error drops "; shorten the request and retry" and reads `Request exceeds the 128 KiB frame bound`.
-  - `agent-research-invalid-arguments`: an invalid argument is refused with `-32602` naming the field (for example `study: expected string`) instead of `Invalid tool name or arguments`. An unknown tool keeps the old message.
-  - `agent-research-schema-empty-nul`, `-schema-empty-forbidden`, `-schema-empty-depth`, `-schema-unique`, `-schema-exclusive`: schema constraints are now enforced with `-32602`: unsafe values (NUL, `__proto__` keys) inside an empty schema, nesting deeper than 64, `uniqueItems` and `exclusiveMinimum`.
-  - `agent-research-handler-throw` is avoided: thrown handler errors and over-limit results keep the byte-identical `{refused, issues: [{code: "ERROR" | "LIMIT"}]}` text.
-  - `tools/list` with a plain-object `params._meta` (such as `progressToken`) still lists the tools, as before; a non-object `_meta` is now refused with `-32602`.
+## [0.6.0] - 2026-11-28
 
-  Additional protocol and validation changes accepted in #171:
+### N-1 compatibility with 0.5.0
 
-  - `initialize` negotiates `2025-11-25` and uses it as the fallback for an unsupported requested version.
-  - Input schema failures under `2025-11-25` return a tool result with `isError: true` and the diagnostic. Earlier revisions return JSON-RPC `-32602`.
+- **CLI** Retains all 98 commands and their usage forms. Every `ares` command now requires Bun 1.4.4 or newer. Version 0.5.0 cannot find `entry-<sha256>.json` receipts written or migrated by 0.6.0, so its `ares setup <target> --undo` leaves those entries in place.
+- **MCP tools** Retains all 93 tool names and `readOnly` values. The same receipt gap applies to `ares_setup` undo. A 0.5.0 server negotiates at most `2025-06-18`, returns JSON-RPC `-32602` for schema-invalid tool arguments, refuses stateless requests and `server/discover`, and skips schema `pattern` validation. It uses the earlier overflow and invalid-argument messages and accepts the inputs covered by the new schema constraints below.
+- **Study and ledger formats** Study and ledger formats are unchanged. The installed-package check covers survey and experiment reads, the existing no-input protocol hash and approved design gate, a 0.6.0-written study v2 read by 0.5.0, and harness round and gate reads in both directions without rewriting bytes.
+
+- Bun 1.4.4 replaces 1.4.2 as the minimum for all commands. Both `@staix/agent-hosts` 0.2.0 and `@staix/mcp-stdio` 0.4.0 require it.
+- MCP host setup (#207) delegates to `@staix/agent-hosts` 0.2.0. Host receipts under `$AGENTHUB_HOME/research/setup/` now use `entry-<sha256>.json`. A successful apply that migrates a legacy receipt deletes the superseded `<host>-<hash>.json` file. Existing legacy receipts can be used directly for undo.
+  - If the user already removed an installed entry, undo consumes its receipt and leaves the configuration as-is. With a legacy receipt still present, apply can reinstall the removed entry, using the current configuration as its undo baseline.
+  - Qwen expands `~` in `QWEN_HOME` against the supplied home. Host refusals from the shared package include a stable `code` in CLI JSON and MCP results, such as `empty-override` for an explicitly empty `JCODE_HOME`.
+- MCP stdio core (#171) uses `@staix/mcp-stdio` 0.4.0 with the existing 128 KiB frame bound, 2 MiB result bound, 65,536-character default string bound, and failure text. The test suite replays the package's core, agent-research, protocol and handler transcripts.
+
+  Cases recorded in the package's `fixtures/v1/DIVERGENCES.md`:
+
+  - `agent-research-overflow` drops the retry hint from the frame-bound error.
+  - `agent-research-invalid-arguments` names the invalid field, for example `study: expected string`. Unknown tools keep the prior message.
+  - `agent-research-schema-empty-nul`, `-schema-empty-forbidden`, `-schema-empty-depth`, `-schema-unique` and `-schema-exclusive` enforce the declared constraints for unsafe values, nesting depth, `uniqueItems` and `exclusiveMinimum`.
+  - The `agent-research-handler-throw` divergence is avoided. Handler throws and over-limit results retain the existing ares ERROR and LIMIT refusal bytes.
+
+  Additional protocol and validation changes:
+
+  - `initialize` negotiates `2025-11-25` and falls back to it for unsupported requested versions.
+  - Input schema failures return a tool result with `isError: true` and the diagnostic in both `2025-11-25` and stateless `2026-07-28`. Earlier revisions return JSON-RPC `-32602`.
   - Stateless `2026-07-28` serves requests and `server/discover` without `initialize`, using protocol version and client capabilities in `params._meta`.
-  - Declared tool schema `pattern` constraints are checked before the handler runs.
-
-  N-1 (0.5.0): tool names, schemas and results are unchanged; a 0.5.0 server still sends the old overflow and invalid-argument messages and accepts the arguments listed in the divergence list. It negotiates at most `2025-06-18`, always returns `-32602` for argument failures, refuses stateless requests and `server/discover`, and skips `pattern` validation. Studies and the CLI are unaffected.
+  - Declared schema `pattern` constraints are checked before dispatch. In core case `list-invalid-meta`, `tools/list` returns `-32602` for a non-object `params._meta`. A plain-object `_meta` still lists tools.
+  - A handler returning no result now produces `result unavailable`. An unexpected request-processing exception returns `-32603` and the server continues serving. Under `2025-11-25`, non-object `arguments`, including `null`, return `-32602` with `Invalid tool call`. Earlier revisions still treat `null` as omitted.
 
 ## [0.5.0] - 2026-11-26
 
