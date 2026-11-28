@@ -10,7 +10,7 @@ const errors: string[] = [];
 const allowedDependencies = new Map([
   ["@staix/cli-output", { file: join("src", "cli-output.ts"), version: "0.1.3" }],
   ["@staix/agent-hosts", { file: join("src", "setup.ts"), version: "0.2.0" }],
-  ["@staix/mcp-stdio", { file: join("src", "mcp.ts"), version: "0.3.0" }],
+  ["@staix/mcp-stdio", { file: join("src", "mcp.ts"), version: "0.4.0" }],
 ]);
 function inspect(dir: string) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
