@@ -2,7 +2,7 @@
 
 - Implement the accepted issue contract (the phase's child spec under #1) on a branch with a PR. Change the spec first when the code must differ.
 - Source is in `src/`, the bootstrap in `bin/`, checks in `scripts/`, tests and synthetic fixtures in `test/`.
-- Strict TypeScript, `.ts` imports, `noUncheckedIndexedAccess`. Runtime imports: relative files, Node builtins and `bun:` only (`scripts/check-boundary.ts`).
+- Strict TypeScript, `.ts` imports, `noUncheckedIndexedAccess`. For runtime imports, use relative files, Node builtins, `bun:` modules, and the exact-pinned first-party dependencies at the import sites allowed by `scripts/check-boundary.ts`.
 - `src/commands-table.ts` is the single CLI source; CLI and MCP both call `src/commands.ts`. Add a command to all three.
 - Verify with `bun install --frozen-lockfile && bun run check`. Passing output ends with `boundary: ok`, `0 fail` and the package dry-run listing. Tests never touch the network: route requests through `fakeHttp` in `test/helpers.ts`.
 - PR CI runs Ubuntu only. Add the `ci:macos` label to a PR that changes platform-specific code (paths, processes, signals, the file system or the shell) so it also runs macOS; main push and release always do.
