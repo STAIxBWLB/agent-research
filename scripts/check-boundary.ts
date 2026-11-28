@@ -3,13 +3,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { builtinModules } from "node:module";
 // Usage: bun scripts/check-boundary.ts [project-root]; defaults to the current directory.
-// Runtime code may import only relative files, Node builtins, bun: modules and two file-scoped, exact-pinned dependencies.
+// Runtime code may import only relative files, Node builtins, bun: modules and file-scoped, exact-pinned dependencies.
 const root = process.argv[2] ?? ".";
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
 const errors: string[] = [];
 const allowedDependencies = new Map([
   ["@staix/cli-output", { file: join("src", "cli-output.ts"), version: "0.1.3" }],
   ["@staix/agent-hosts", { file: join("src", "setup.ts"), version: "0.2.0" }],
+  ["@staix/mcp-stdio", { file: join("src", "mcp.ts"), version: "0.4.0" }],
 ]);
 function inspect(dir: string) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
