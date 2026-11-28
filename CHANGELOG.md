@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- MCP host setup (#207) now requires Bun 1.4.4 or newer, up from 1.4.2. The runtime and setup receipt compatibility changes require release 0.6.0.
+- Host MCP receipts under `$AGENTHUB_HOME/research/setup/` now use `entry-<sha256>.json`. A successful apply that migrates a legacy receipt deletes the superseded `<host>-<hash>.json` file. The new version can still undo an existing legacy receipt directly.
+- Undo now consumes the receipt and leaves the configuration as-is if the user already removed the installed MCP entry. Previously this was refused. Host setup refusals from the shared package now include a stable `code` in CLI JSON and MCP results, such as `empty-override` for an explicitly empty `JCODE_HOME`.
+- **N-1 (0.5.0)** Version 0.5.0 cannot find host receipts written or migrated by 0.6.0, so its `ares setup <target> --undo` makes no change for those entries.
+
 ## [0.5.0] - 2026-11-26
 
 ### N-1 compatibility with 0.4.1
