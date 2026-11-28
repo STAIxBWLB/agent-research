@@ -76,3 +76,26 @@ test("#171 the generated conformance cases pass against the real ares tool table
   expect(results.length).toBeGreaterThan(10);
   expect(results.filter(result => !result.passed).map(result => result.id)).toEqual([]);
 });
+
+test.each([
+  ["2025-11-25", { study: "fixture" }, { result: { isError: true, content: [{ type: "text", text: "plan: required" }] } }],
+  ["2025-06-18", { study: "fixture", plan: { sections: [{ id: "Bad-ID", heading: "Fixture", cites: [] }] } },
+    { error: { code: -32602, message: expect.stringContaining("plan.sections[0].id") } }],
+] as const)("#171 %s refuses invalid tool inputs before dispatch", async (protocolVersion, args, expected) => {
+  const name = "ares_paper_plan_set";
+  const server = createAresMcp({}, fakeHttp(searchRoutes()).http);
+  const tool = server.tools.find(tool => tool.name === name)!;
+  let calls = 0;
+  const input = [
+    { id: 1, method: "initialize", params: { protocolVersion, capabilities: {}, clientInfo: {} } },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/call", params: { name, arguments: args } },
+  ].map(message => JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n").join("");
+  const [result] = await runTranscripts([{ id: protocolVersion, input, output: "" }], {
+    ...ares(), tools: [tool], handlers: { [name]: () => { calls++; return { ok: true }; } },
+  });
+  const [initialized, rejected] = result!.actual.trimEnd().split("\n").map(line => JSON.parse(line));
+  expect(initialized).toMatchObject({ id: 1, result: { protocolVersion } });
+  expect(rejected).toMatchObject({ id: 2, ...expected });
+  expect(calls).toBe(0);
+});

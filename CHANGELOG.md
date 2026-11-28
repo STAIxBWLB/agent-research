@@ -12,9 +12,15 @@
   - `agent-research-schema-empty-nul`, `-schema-empty-forbidden`, `-schema-empty-depth`, `-schema-unique`, `-schema-exclusive`: schema constraints are now enforced with `-32602`: unsafe values (NUL, `__proto__` keys) inside an empty schema, nesting deeper than 64, `uniqueItems` and `exclusiveMinimum`.
   - `agent-research-handler-throw` is avoided: thrown handler errors and over-limit results keep the byte-identical `{refused, issues: [{code: "ERROR" | "LIMIT"}]}` text.
   - `tools/list` with a plain-object `params._meta` (such as `progressToken`) still lists the tools, as before; a non-object `_meta` is now refused with `-32602`.
-  - In the stateless 2026-07-28 era, requests select the era only after metadata validation succeeds. Invalid metadata or unsupported versions leave initialization available.
 
-  N-1 (0.5.0): tool names, schemas and results are unchanged; a 0.5.0 server still sends the old overflow and invalid-argument messages and accepts the arguments listed above that @staix/mcp-stdio 0.4.0's validator refuses. Studies and the CLI are unaffected.
+  Additional protocol and validation changes accepted in #171:
+
+  - `initialize` negotiates `2025-11-25` and uses it as the fallback for an unsupported requested version.
+  - Input schema failures under `2025-11-25` return a tool result with `isError: true` and the diagnostic. Earlier revisions return JSON-RPC `-32602`.
+  - Stateless `2026-07-28` serves requests and `server/discover` without `initialize`, using protocol version and client capabilities in `params._meta`.
+  - Declared tool schema `pattern` constraints are checked before the handler runs.
+
+  N-1 (0.5.0): tool names, schemas and results are unchanged; a 0.5.0 server still sends the old overflow and invalid-argument messages and accepts the arguments listed in the divergence list. It negotiates at most `2025-06-18`, always returns `-32602` for argument failures, refuses stateless requests and `server/discover`, and skips `pattern` validation. Studies and the CLI are unaffected.
 
 ## [0.5.0] - 2026-11-26
 
