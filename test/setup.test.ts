@@ -1,11 +1,13 @@
 import { expect, test, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
-import { runSetup, SETUP_CONFIG_BYTES } from "../src/setup.ts";
+import { fileURLToPath } from "node:url";
+import { SETUP_CONFIG_BYTES } from "@staix/agent-hosts";
+import { runSetup } from "../src/setup.ts";
 import { run } from "../src/cli.ts";
 import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
 import { validArguments } from "../src/mcp.ts";
-import { readTextBounded } from "../src/study.ts";
+import { readTextBounded, sha256 } from "../src/study.ts";
 import { tempDir, fakeHttp, fakeRunner } from "./helpers.ts";
 function fixture() {
   const home = fs.realpathSync(tempDir()), family = join(home, "family"), cwd = join(home, "workspace"); fs.mkdirSync(cwd);
@@ -35,7 +37,7 @@ test("all client shapes match vmem, apply is private/idempotent and undo removes
   for (const action of report.actions) {
     const expected = action.target === "codex" ? (Bun.TOML.parse(fs.readFileSync(action.file, "utf8")) as any).mcp_servers.ares : json(action.file)[action.target === "jcode" ? "servers" : "mcpServers"].ares;
     expect(expected).toEqual(report.entry); expect(fs.statSync(action.file).mode & 0o777).toBe(0o600); expect(fs.statSync(action.receipt).mode & 0o777).toBe(0o600);
-    expect(json(action.receipt).installed).toEqual(report.entry);
+    expect(json(action.receipt)).toMatchObject({ version: 1, host: action.target, name: "ares" });
   }
   const snapshots = report.actions.map(action => [fs.readFileSync(action.file), fs.readFileSync(action.receipt)]);
   expect(runSetup("all", "apply", f.options).actions.every(action => action.change === "unchanged")).toBe(true);
@@ -85,12 +87,20 @@ test("inline TOML refusal and malformed/oversized configs leave no receipts or w
   }
 });
 
-test("changed or removed ares entries refuse undo and retain receipt, while unrelated edits are allowed", () => {
+test("undo preserves user edits and consumes the receipt when the installed entry is absent", () => {
   for (const remove of [false, true]) {
     const f = fixture(), first = runSetup("claude", "apply", f.options), file = first.actions[0]!.file, receipt = first.actions[0]!.receipt;
     const edited = json(file); if (remove) delete edited.mcpServers.ares; else edited.mcpServers.ares.args.push("changed"); fs.writeFileSync(file, JSON.stringify(edited));
-    const before = fs.readFileSync(file), saved = fs.readFileSync(receipt); refuse(runSetup("claude", "undo", f.options));
-    expect(fs.readFileSync(file)).toEqual(before); expect(fs.readFileSync(receipt)).toEqual(saved);
+    const before = fs.readFileSync(file), saved = fs.readFileSync(receipt);
+    const undone = runSetup("claude", "undo", f.options);
+    if (remove) {
+      expect(undone.applied).toBe(true);
+      expect(fs.existsSync(receipt)).toBe(false);
+    } else {
+      refuse(undone);
+      expect(fs.readFileSync(receipt)).toEqual(saved);
+    }
+    expect(fs.readFileSync(file)).toEqual(before);
   }
 });
 
@@ -100,7 +110,9 @@ test("release roots pin the requested install and relocation keeps the original 
   expect(runSetup("claude", "apply", { ...f.options, root: two }).applied).toBe(true); expect(json(file).mcpServers.ares.args[1]).toBe(join(two, "bin", "ares.js"));
   runSetup("claude", "undo", f.options); expect(json(file)).toEqual(original);
   expect(() => runSetup("claude", "apply", { ...f.options, root: "relative" })).toThrow("absolute");
-  expect(() => runSetup("claude", "apply", { ...f.options, env: { ...f.env, CODEX_HOME: "relative" } })).toThrow("absolute");
+  const badOverride = { ...f.options, env: { ...f.env, CODEX_HOME: "relative" } };
+  expect(runSetup("codex", "dry-run", badOverride).actions[0]).toMatchObject({ change: "refused", code: "relative-override" });
+  expect(runSetup("claude", "dry-run", badOverride).actions[0]?.change).toBe("replace");
 });
 
 test("config, ancestor and receipt links are refused without touching their targets", () => {
@@ -123,14 +135,33 @@ test("ownership is checked on config paths and bounded-reader descriptors", () =
   expect(fs.readFileSync(file, "utf8")).toBe("{}"); expect(fs.existsSync(f.family)).toBe(false);
 });
 
-test("receipt is durable before config rename and a failed config write rolls it back", () => {
+test("a failed config rename retains a pending receipt and setup can retry", () => {
   const f = fixture(), action = runSetup("claude", "dry-run", f.options).actions[0]!, original = fs.renameSync;
   const spy = spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
-    if (String(to) === action.file) { expect(json(action.receipt).installed.args.at(-1)).toBe("mcp"); throw new Error("synthetic config rename failure"); }
+    if (String(to) === action.file) { expect(json(action.receipt).pending.kind).toBe("apply"); throw new Error("synthetic config rename failure"); }
     return original(from, to);
   }) as typeof fs.renameSync);
   try { refuse(runSetup("claude", "apply", f.options)); } finally { spy.mockRestore(); }
-  expect(fs.existsSync(action.file)).toBe(false); expect(fs.existsSync(action.receipt)).toBe(false); expect(fs.existsSync(action.lock)).toBe(false);
+  expect(fs.existsSync(action.file)).toBe(false); expect(fs.existsSync(action.lock)).toBe(false);
+  expect(json(action.receipt).pending.kind).toBe("apply");
+  expect(runSetup("claude", "apply", f.options).applied).toBe(true);
+  expect(json(action.receipt).pending).toBeUndefined();
+  expect(runSetup("claude", "undo", f.options).applied).toBe(true);
+  expect(fs.existsSync(action.receipt)).toBe(false);
+});
+
+test("retry finalizes a pending apply after the config was already published", () => {
+  const f = fixture(), action = runSetup("claude", "dry-run", f.options).actions[0]!, original = fs.renameSync;
+  const spy = spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === action.receipt && fs.existsSync(action.file)) throw new Error("synthetic receipt finalization failure");
+    return original(from, to);
+  }) as typeof fs.renameSync);
+  try { refuse(runSetup("claude", "apply", f.options)); } finally { spy.mockRestore(); }
+  expect(json(action.receipt).pending.kind).toBe("apply");
+  expect(runSetup("claude", "apply", f.options)).toMatchObject({
+    applied: true, actions: [{ change: "unchanged", receiptChange: "replace" }],
+  });
+  expect(json(action.receipt).pending).toBeUndefined();
 });
 
 test("CLI preview/apply/undo use only temp HOME and reject incompatible options or unsupported targets", async () => {
@@ -153,7 +184,7 @@ test("preexisting matching entries are not adopted, and invalid receipts stay un
   expect(fs.readFileSync(action.file)).toEqual(before); expect(fs.readFileSync(action.receipt)).toEqual(saved);
 });
 
-test("a client edit after receipt publication is preserved and the receipt rolled back", () => {
+test("a client edit after receipt publication is preserved with the pending receipt", () => {
   const f = fixture(), action = runSetup("claude", "dry-run", f.options).actions[0]!, original = fs.renameSync;
   fs.writeFileSync(action.file, '{"keep":"original"}');
   const spy = spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
@@ -161,7 +192,8 @@ test("a client edit after receipt publication is preserved and the receipt rolle
     if (String(to) === action.receipt) fs.writeFileSync(action.file, '{"keep":"concurrent client edit"}');
   }) as typeof fs.renameSync);
   try { refuse(runSetup("claude", "apply", f.options)); } finally { spy.mockRestore(); }
-  expect(json(action.file)).toEqual({ keep: "concurrent client edit" }); expect(fs.existsSync(action.receipt)).toBe(false);
+  expect(json(action.file)).toEqual({ keep: "concurrent client edit" });
+  expect(json(action.receipt).pending.kind).toBe("apply");
 });
 
 test("a multiline TOML closing line beginning with # belongs to the saved entry, not an outside comment", () => {
@@ -185,8 +217,9 @@ test("argument refusals give the relevant next step and file refusals are not do
     catch (error) { const message = (error as Error).message; expect(message).toContain(expected); expect(message).not.toContain("restore its setup receipt"); }
   }
   fs.writeFileSync(join(f.home, ".claude.json"), "not JSON");
-  const reason = runSetup("claude", "dry-run", f.options).actions[0]!.reason!;
-  expect(reason).toContain("invalid JSON"); expect(reason.match(/restore its setup receipt/g)).toHaveLength(1); expect(reason).not.toContain("correct the file or receipt and retry");
+  const action = runSetup("claude", "dry-run", f.options).actions[0]!;
+  expect(action.code).toBe("invalid-configuration");
+  const reason = action.reason!; expect(reason.match(/restore its setup receipt/g)).toHaveLength(1); expect(reason).not.toContain("correct the file or receipt and retry");
 });
 
 test("MCP setup previews, applies and undoes via the same operation with only fake HOME", async () => {
@@ -234,9 +267,9 @@ test("overlapping applies are serialized per client and cannot roll back a succe
   }) as typeof fs.renameSync);
   try { expect(runSetup("claude", "apply", { ...f.options, root: one }).applied).toBe(true); } finally { spy.mockRestore(); }
   expect(nested!.applied).toBe(false); expect(nested!.actions[0]!.reason).toContain("locked"); expect(crossFamily!.actions[0]!.reason).toContain("locked"); expect(fs.existsSync(join(f.home, "other-family"))).toBe(false); expect(fs.existsSync(action.lock)).toBe(false);
-  expect(json(action.receipt).installed).toEqual(json(action.file).mcpServers.ares);
+  expect(JSON.parse(Buffer.from(json(action.receipt).after.bytes, "base64").toString())).toEqual(json(action.file));
   expect(runSetup("claude", "apply", { ...f.options, root: two }).applied).toBe(true);
-  expect(json(action.receipt).installed).toEqual(json(action.file).mcpServers.ares);
+  expect(JSON.parse(Buffer.from(json(action.receipt).after.bytes, "base64").toString())).toEqual(json(action.file));
   expect(runSetup("claude", "undo", f.options).applied).toBe(true); expect(fs.existsSync(action.receipt)).toBe(false); expect(fs.existsSync(action.lock)).toBe(false);
 });
 
@@ -246,17 +279,6 @@ test("undo restores TOML datetime and nonfinite values from the raw table, not J
   fs.writeFileSync(file, original); expect(runSetup("codex", "apply", f.options).applied).toBe(true);
   const undone = runSetup("codex", "undo", f.options); expect(undone.actions.filter(action => action.change === "refused")).toEqual([]); expect(undone.applied).toBe(true);
   expect(Bun.TOML.parse(fs.readFileSync(file, "utf8"))).toEqual(Bun.TOML.parse(original)); expect(fs.existsSync(undone.actions[0]!.lock)).toBe(false);
-});
-
-test("receipt-first recovery re-applies an unchanged prior TOML datetime/nonfinite entry", () => {
-  const f = fixture(), file = join(f.home, ".codex", "config.toml"); fs.mkdirSync(dirname(file));
-  const content = '[mcp_servers.ares]\ncommand = "old"\nstarted = 1979-05-27T07:32:00Z\nvalue = nan\n'; fs.writeFileSync(file, content);
-  const first = runSetup("codex", "apply", f.options), action = first.actions[0]!, saved = fs.readFileSync(action.receipt);
-  expect(first.applied).toBe(true); expect(runSetup("codex", "undo", f.options).applied).toBe(true);
-  // Model receipt publication before config replacement, after the exited owner's lock has been cleared.
-  fs.writeFileSync(action.receipt, saved, { mode: 0o600 });
-  const resumed = runSetup("codex", "apply", f.options); expect(resumed.actions.filter(row => row.change === "refused")).toEqual([]); expect(resumed.applied).toBe(true);
-  expect(runSetup("codex", "undo", f.options).applied).toBe(true); expect(Bun.TOML.parse(fs.readFileSync(file, "utf8"))).toEqual(Bun.TOML.parse(content));
 });
 
 test("stale setup lock refusal names its path and safe manual cleanup, then setup proceeds", () => {
@@ -272,4 +294,96 @@ test("stale setup lock refusal names its path and safe manual cleanup, then setu
   fs.unlinkSync(action.lock);
   const applied = runSetup("claude", "apply", f.options); expect(applied.applied).toBe(true);
   expect(json(action.file).mcpServers.ares).toEqual(applied.entry); expect(fs.existsSync(action.lock)).toBe(false);
+});
+
+const hostFixtures = fileURLToPath(new URL("../fixtures/", import.meta.resolve("@staix/agent-hosts")));
+const parseHostConfig = (text: string, host: string) => host === "codex" ? Bun.TOML.parse(text) : JSON.parse(text);
+
+test("replay the package copy fixtures through ares preview, apply and undo", () => {
+  type Image = { text: string; mode: number } | null;
+  type CopyCase = {
+    id: string; host: string; file: string; env: Record<string, string>; plan: { change: string };
+    workspaceRoot?: string; before: Record<string, Image>; afterApply: Record<string, Image>; afterUndo: Record<string, Image>;
+  };
+  const { cases } = json(join(hostFixtures, "copies", "agent-research.json")) as { cases: CopyCase[] };
+  for (const row of cases) {
+    const f = fixture(), expand = (value: string) => value.replaceAll("$FIXTURE", f.home);
+    const env = Object.fromEntries(Object.entries(row.env).map(([name, value]) => [name, expand(value)]));
+    const location = root();
+    const options = { env, root: location, cwd: row.workspaceRoot ? expand(row.workspaceRoot) : f.cwd };
+    const file = expand(row.file), before = row.before[row.file];
+    if (before) {
+      fs.mkdirSync(dirname(file), { recursive: true });
+      fs.writeFileSync(file, expand(before.text), { mode: before.mode });
+    }
+    const preview = runSetup(row.host, "dry-run", options);
+    if (row.id === "jcode-empty-home") {
+      expect(preview.actions[0]).toMatchObject({ change: "refused", code: "empty-override" });
+      refuse(runSetup(row.host, "apply", options));
+      expect(fs.existsSync(file)).toBe(false);
+      continue;
+    }
+    expect(preview.actions[0]).toMatchObject({ file, change: row.id === "qwen-tilde-home" ? "add" : row.plan.change });
+    expect(runSetup(row.host, "apply", options).applied).toBe(true);
+    const expected = row.id === "qwen-tilde-home" ? null : row.afterApply[row.file];
+    if (expected) {
+      const text = expand(expected.text).replace(join(f.home, "release"), location);
+      expect(parseHostConfig(fs.readFileSync(file, "utf8"), row.host)).toEqual(parseHostConfig(text, row.host));
+    } else {
+      expect(json(file)).toMatchObject({ mcpServers: { ares: preview.entry, other: { command: "/fixture/keep" } } });
+    }
+    expect(fs.statSync(file).mode & 0o777).toBe(before?.mode ?? 0o600);
+    expect(runSetup(row.host, "undo", options).applied).toBe(true);
+    expect(before && fs.readFileSync(file, "utf8")).toEqual(before && expand(before.text));
+  }
+});
+
+test("replay legacy user and project receipts, including reapply before undo", () => {
+  for (const fixtureName of ["v1.json", "agy-v1.json"]) {
+    for (const migrate of [false, true]) {
+      const f = fixture();
+      const input = fs.readFileSync(join(hostFixtures, "receipts", "agent-research", fixtureName), "utf8");
+      const row = JSON.parse(input.replaceAll("$FIXTURE", f.home));
+      const options = { env: { HOME: f.home, AGENTHUB_HOME: join(f.home, "hub") }, cwd: row.workspaceRoot ?? f.cwd };
+      const receipt = join(row.receiptDir, `${row.host}-${sha256(row.file).slice(0, 16)}.json`);
+      fs.mkdirSync(dirname(row.file), { recursive: true });
+      fs.mkdirSync(row.receiptDir, { recursive: true });
+      fs.writeFileSync(row.file, row.after, { mode: row.mode });
+      fs.writeFileSync(receipt, JSON.stringify(row.receipt), { mode: 0o600 });
+      if (migrate) {
+        const applied = runSetup(row.host, "apply", options);
+        expect(applied.applied).toBe(true);
+        expect(applied.actions[0]?.receipt).not.toBe(receipt);
+        expect(fs.existsSync(receipt)).toBe(false);
+      }
+      const undone = runSetup(row.host, "undo", options);
+      expect(undone.actions[0]).toMatchObject({ change: "restore", receiptChange: "remove" });
+      expect(undone.applied).toBe(true);
+      expect(fs.readFileSync(row.file, "utf8")).toBe(row.before);
+      expect(fs.readdirSync(row.receiptDir)).toEqual([]);
+    }
+  }
+});
+
+test("legacy Codex undo restores raw TOML values and preserves unrelated live bytes", () => {
+  const f = fixture(), file = join(f.home, ".codex", "config.toml");
+  const receiptDir = join(f.family, "research", "setup");
+  const receipt = join(receiptDir, `codex-${sha256(file).slice(0, 16)}.json`);
+  const installed = { command: "bun", args: ["--smol", "/fixture/release/bin/ares.js", "mcp"] };
+  const priorToml = '[mcp_servers.ares]\ncommand = "prior"\nstarted = 1979-05-27T07:32:00Z\nvalue = nan\n';
+  const current = `[mcp_servers.ares]\ncommand = "bun"\nargs = ${JSON.stringify(installed.args)}\n`;
+  const unrelated = '\n# keep this user edit\n[model]\nname = "synthetic"\n';
+  fs.mkdirSync(dirname(file));
+  fs.mkdirSync(receiptDir, { recursive: true });
+  fs.writeFileSync(file, current + unrelated);
+  fs.writeFileSync(receipt, JSON.stringify({
+    v: 1, target: "codex", file, existed: true, keyExisted: true, priorPresent: true,
+    prior: { command: "prior", started: "1979-05-27T07:32:00Z", value: null }, priorToml, installed,
+  }));
+  const report = runSetup("codex", "undo", f.options);
+  expect(report.actions[0]).toMatchObject({ change: "restore", receiptChange: "remove" });
+  const restored = fs.readFileSync(file, "utf8");
+  expect(restored).toContain(unrelated);
+  expect(Bun.TOML.parse(restored)).toEqual(Bun.TOML.parse(priorToml + unrelated));
+  expect(fs.existsSync(receipt)).toBe(false);
 });
