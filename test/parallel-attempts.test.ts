@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
-import { attemptRun } from "../src/commands.ts";
-import { cancelAttempt, listAttempts, reconcileAttempts, runAttempt } from "../src/exp/attempts.ts";
+import { writeFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { run } from "../src/cli.ts";
+import { createAresMcp } from "../src/mcp-tools.ts";
+import { runPlan } from "../src/plan/controller.ts";
+import { attemptRun, planSet, planControl } from "../src/commands.ts";
+import { budgetUsage, cancelAttempt, CONTROL_STALE_MS, listAttempts, reconcileAttempts, runAttempt, showAttempt } from "../src/exp/attempts.ts";
 import { setExecutor, validateExecutor } from "../src/exp/executor.ts";
 import { readLedger, withLock } from "../src/study.ts";
 import { actor, GPU_A, GPU_B, gpuProtocol, protocol, request, setup } from "./attempt-fixtures.ts";
@@ -70,4 +75,130 @@ test("executor cap is optional and accepts only integers 1 through 4", () => {
   expect(validateExecutor(executor)).toEqual(executor);
   for (const maxConcurrentAttempts of [1, 2, 3, 4]) expect(validateExecutor({ ...executor, maxConcurrentAttempts }).maxConcurrentAttempts).toBe(maxConcurrentAttempts);
   for (const maxConcurrentAttempts of [0, 5, 1.5, "2", null]) expect(() => validateExecutor({ ...executor, maxConcurrentAttempts })).toThrow("maxConcurrentAttempts");
+});
+
+test("a detached evaluator that finished before its deadline succeeds at late reconcile and settles observed usage", async () => {
+  const { dir, fake } = await setup(gpuProtocol(1));
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2, gpu: { devices: [0], minFreeMemoryMb: 1, maxLoadRatio: 1 } }, actor));
+  const started = await runAttempt(dir, request, { ...fake.ctx, env: {} });
+  const start = fake.clock.value;
+  const candidate = fake.containers.get(started.stages.candidate!.containerName!)!;
+  fake.clock.value += 10_000;
+  Object.assign(candidate, { running: false, finishedAt: new Date(fake.clock.value).toISOString() });
+  await reconcileAttempts(dir, fake.ctx);
+  const evaluator = [...fake.containers.values()].find(value => value !== candidate)!;
+  Object.assign(evaluator, { running: false, finishedAt: new Date(start + 21_000).toISOString() });
+  fake.clock.value = start + 141_000;
+  await reconcileAttempts(dir, fake.ctx);
+  const finished = showAttempt(dir, started.id);
+  expect(finished.status).toBe("succeeded");
+  expect(finished.metrics).toHaveLength(1);
+  expect(budgetUsage([finished])).toEqual({ attempts: 1, wallHours: 21 / 3600, gpuHours: 10 / 3600 + 11 / 3600 });
+});
+
+test("late candidate reconciliation expires the evaluator launch with a wall-clock reason", async () => {
+  const { dir, fake } = await setup();
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2 }, actor));
+  const started = await runAttempt(dir, request, fake.ctx);
+  const candidate = fake.containers.get(started.stages.candidate!.containerName!)!;
+  Object.assign(candidate, { running: false, finishedAt: new Date(fake.clock.value + 10_000).toISOString() });
+  fake.clock.value += 141_000;
+  await reconcileAttempts(dir, fake.ctx);
+  expect(showAttempt(dir, started.id)).toMatchObject({ status: "failed", reason: "wall-clock", error: expect.stringContaining("before the stage could launch") });
+  expect(fake.containers.size).toBe(1);
+});
+
+test("a missing start receipt retains the GPU and is recovered without a duplicate launch", async () => {
+  const { dir, fake } = await setup(gpuProtocol(1));
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2, gpu: { devices: [0], minFreeMemoryMb: 1, maxLoadRatio: 1 } }, actor));
+  const held = deferred();
+  let lock: Promise<void> | undefined;
+  const ctx = { ...fake.ctx, env: {}, runner: async (req: Parameters<NonNullable<typeof fake.ctx.runner>>[0]) => {
+    const response = await fake.ctx.runner!(req);
+    if (!lock && req.command === "docker" && req.args[0] === "inspect") lock = withLock(dir, () => held.promise);
+    return response;
+  } };
+  try { await expect(runAttempt(dir, request, ctx)).rejects.toThrow("start receipt"); }
+  finally { held.resolve(); await lock; }
+  const [first] = listAttempts(dir).attempts;
+  expect(first?.status).toBe("running");
+  expect(fake.containers.size).toBe(1);
+  expect(await attemptRun(dir, { ...request, seed: 2 }, { ...ctx, http: fakeHttp([]).http })).toMatchObject({ status: "deferred", reason: "devices" });
+  expect(fake.containers.size).toBe(1);
+  fake.clock.value += CONTROL_STALE_MS + 1;
+  await reconcileAttempts(dir, ctx);
+  expect(showAttempt(dir, first!.id).stages.candidate?.containerId).toBeDefined();
+  expect(fake.containers.size).toBe(1);
+});
+
+test("a broken sibling does not prevent progress and lost attempts settle using recorded observations", async () => {
+  const p = protocol();
+  p.budget.maxWallHours = 130 / 3600;
+  const { dir, fake } = await setup(p);
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2 }, actor));
+  const first = await runAttempt(dir, request, fake.ctx);
+  const second = await runAttempt(dir, { ...request, seed: 2 }, fake.ctx);
+  const name = first.stages.candidate!.containerName!;
+  const other = fake.containers.get(second.stages.candidate!.containerName!)!;
+  fake.clock.value += 10_000;
+  Object.assign(other, { running: false, finishedAt: new Date(fake.clock.value).toISOString() });
+  await reconcileAttempts(dir, { ...fake.ctx, runner: req => req.args[0] === "inspect" && req.args.at(-1) === name
+    ? Promise.resolve({ exitCode: 2, stdout: "", stderr: "synthetic" })
+    : fake.ctx.runner!(req) });
+  expect(showAttempt(dir, first.id)).toMatchObject({ status: "running", error: expect.stringContaining("reconcile") });
+  const advanced = showAttempt(dir, second.id);
+  expect(advanced.stage).toBe("evaluator");
+  const evaluator = fake.containers.get(advanced.stages.evaluator!.containerName!)!;
+  Object.assign(evaluator, { running: false, finishedAt: new Date(fake.clock.value + 10_000).toISOString() });
+  fake.containers.delete(name);
+  fake.clock.value += 120_000;
+  await reconcileAttempts(dir, fake.ctx);
+  const lost = showAttempt(dir, first.id);
+  expect(lost.status).toBe("unknown");
+  expect(budgetUsage([lost])).toEqual({ attempts: 1, wallHours: 0, gpuHours: 0 });
+  expect((await runAttempt(dir, { ...request, seed: 3 }, fake.ctx)).status).toBe("running");
+});
+
+test("a prepared stage waits safely on a busy controller and resumes without a fresh attempt", async () => {
+  const { dir, fake } = await setup();
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2 }, actor));
+  const lock = join(dir, ".ares.control.lock");
+  writeFileSync(lock, "synthetic owner");
+  let attempt;
+  try { attempt = await runAttempt(dir, request, fake.ctx); }
+  finally { unlinkSync(lock); }
+  expect(attempt.stages.candidate?.launchPending).toBe(true);
+  expect(fake.containers.size).toBe(0);
+  await reconcileAttempts(dir, fake.ctx);
+  expect(showAttempt(dir, attempt.id).stages.candidate?.containerId).toBeDefined();
+  expect(fake.containers.size).toBe(1);
+  expect(listAttempts(dir).attempts).toHaveLength(1);
+});
+
+test("CLI and MCP store the same max-concurrent, and the plan cap isolates malformed settings", async () => {
+  for (const malformed of [false, true]) {
+    const { dir, fake } = await setup();
+    const env = { HOME: dir, AGENTHUB_HOME: join(dir, "synthetic-home") };
+    const ctx = { ...fake.ctx, http: fakeHttp([]).http };
+    const cli = await run(["executor", "set", dir, "--kind", "local", "--workdir", executor.workdir, "--max-concurrent", "2", "--json"], env, ctx);
+    const mcp = createAresMcp(env, ctx.http, ctx);
+    expect(await mcp.handlers.ares_executor_set!({ study: dir, kind: "local", workdir: executor.workdir, maxConcurrentAttempts: 2 })).toEqual(JSON.parse(cli.text));
+    const nodes = ["a", "b", "c"].map(id => ({ id, kind: "step", command: "attempt.run", args: { repo: request.repo, commit: request.commit } }));
+    await planSet(dir, { v: 1, nodes, edges: [] }, ctx);
+    if (malformed) writeFileSync(join(dir, "executor.json"), "{");
+    const stop = new AbortController(), executed: string[] = [];
+    let resumed = false;
+    const result = await runPlan(dir, { parallel: 3 }, {
+      actor, signal: stop.signal, prepare: async () => ({}),
+      execute: async node => { executed.push(node.id); return { status: "dispatched" }; },
+      reconcile: async () => ({ status: "dispatched" }),
+      sleep: async () => {
+        if (resumed) stop.abort();
+        else { resumed = true; await planControl(dir, { action: "resume", commandId: "resume", expectedRevision: 1 }, ctx); }
+        await Bun.sleep(1);
+      },
+    });
+    expect(executed).toHaveLength(malformed ? 0 : 2);
+    expect(result.nodes.map(node => node.status).sort()).toEqual(malformed ? ["failed", "failed", "failed"] : ["dispatched", "dispatched", "ready"]);
+  }
 });

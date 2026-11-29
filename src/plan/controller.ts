@@ -156,9 +156,11 @@ export async function runPlan(dirArg: string, options: ControllerOptions, runtim
             if (definition.kind !== "step") continue;
             const slots = stepSlots(current);
             if (slots >= parallel) continue;
-            if (definition.command === "attempt.run" && attemptSlots(current) >= (readExecutor(dir)?.maxConcurrentAttempts ?? 1)) continue;
             let prepared: { attemptId?: string };
-            try { prepared = await runtime.prepare(definition, node); }
+            try {
+              if (definition.command === "attempt.run" && attemptSlots(current) >= (readExecutor(dir)?.maxConcurrentAttempts ?? 1)) continue;
+              prepared = await runtime.prepare(definition, node);
+            }
             catch (error) { // Preparation is read-only; still record a correlated failed dispatch for visibility.
               prepared = {};
               const intent = await admit(dir, owner, runtime.actor, current, node, definition, prepared, parallel);
