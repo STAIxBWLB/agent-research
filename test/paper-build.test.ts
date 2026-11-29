@@ -82,5 +82,5 @@ test("CLI/MCP share build hashes/no-op and manifest advertises v3 while figure-f
   const forbidden = async () => { throw new Error("build must not run a process"); }, server = createAresMcp({}, ctx.http, { runner: forbidden });
   const first = await server.handlers.ares_paper_build!({ study: dir }), cli = await run(["paper", "build", dir, "--json"], {}, { http: ctx.http, runner: forbidden });
   expect(JSON.parse(cli.text)).toEqual({ ...(first as object), changed: false }); expect(cli.code).toBe(0);
-  expect(ARES_TOOLS.find(t => t.name === "ares_paper_build")?.annotations).toMatchObject({ readOnlyHint: false, openWorldHint: false }); expect(ops.manifest().formats.paperEvidence).toBe(3);
+  expect(ARES_TOOLS.find(t => t.name === "ares_paper_build")?.annotations).toMatchObject({ readOnlyHint: false, openWorldHint: false }); expect(ops.manifest().formats.paperEvidence).toBe(4);
 });

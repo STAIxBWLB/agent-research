@@ -2,9 +2,38 @@ import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { boundedText, onlyKeys, plain, readTextBounded, sha256 } from "../study.ts";
 
-export interface Card { summary: string; claims: string[]; methods?: string; findings?: string; limitations?: string; relevance?: string; datasets?: string; results?: string; motivation?: string }
+/** A bounded verbatim quote recorded by the extractor; its hash proves only that this card holds these bytes, never support. */
+export interface CardPassage { id: string; locator?: string; quote: string; sha256: string }
+export interface Card { summary: string; claims: string[]; methods?: string; findings?: string; limitations?: string; relevance?: string; datasets?: string; results?: string; motivation?: string; passages?: CardPassage[] }
+const HEX64 = /^[a-f0-9]{64}$/;
 const OPTIONAL = ["methods", "findings", "limitations", "relevance", "datasets", "results", "motivation"] as const;
-export const CARD_FIELDS = ["summary", "claims", ...OPTIONAL] as const;
+export const CARD_FIELDS = ["summary", "claims", ...OPTIONAL, "passages"] as const;
+export const CARD_PASSAGES = 20, PASSAGE_QUOTE_MIN = 10, PASSAGE_QUOTE_MAX = 1000, PASSAGE_LOCATOR_MAX = 200;
+/** Whitespace runs collapse to one space and the ends are trimmed, so line wrapping never changes the hash. */
+export function normalizePassage(quote: string): string { return quote.replace(/\s+/gu, " ").trim(); }
+export function passageHash(quote: string): string { return sha256(normalizePassage(quote)); }
+const PASSAGE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+function passages(raw: unknown): CardPassage[] {
+  const fix = "fix the passage or drop it, then record the card again with ares lit card";
+  if (!Array.isArray(raw) || raw.length > CARD_PASSAGES) throw new Error(`card.passages: list of at most ${CARD_PASSAGES} passages; ${fix}`);
+  const ids = new Set<string>();
+  return raw.map((value, i): CardPassage => {
+    const what = `card.passages[${i}]`;
+    if (!plain(value)) throw new Error(`${what}: object with id, quote and sha256 required; ${fix}`);
+    onlyKeys(value, ["id", "locator", "quote", "sha256"], what);
+    if (typeof value.id !== "string" || value.id.length > 64 || !PASSAGE_ID.test(value.id)) throw new Error(`${what}.id: lowercase alphanumeric hyphenated slug of 1..64 characters; ${fix}`);
+    if (ids.has(value.id)) throw new Error(`${what}.id: passage ids must be unique within the card; ${fix}`); ids.add(value.id);
+    if (typeof value.quote !== "string" || value.quote.includes("\0")) throw new Error(`${what}.quote: text required; ${fix}`);
+    // The stored quote is the raw text, so the bound applies to it; normalization only feeds the hash.
+    const length = Array.from(value.quote).length;
+    if (length < PASSAGE_QUOTE_MIN || length > PASSAGE_QUOTE_MAX || Array.from(normalizePassage(value.quote)).length < PASSAGE_QUOTE_MIN) throw new Error(`${what}.quote: ${PASSAGE_QUOTE_MIN}..${PASSAGE_QUOTE_MAX} characters, at least ${PASSAGE_QUOTE_MIN} of them after whitespace normalization; ${fix}`);
+    if (typeof value.sha256 !== "string" || !HEX64.test(value.sha256)) throw new Error(`${what}.sha256: 64 lowercase hex digits required; ${fix}`);
+    if (value.sha256 !== passageHash(value.quote)) throw new Error(`${what}.sha256: does not match the whitespace-normalized UTF-8 quote; recompute sha256 over the quote with whitespace runs collapsed to one space and the ends trimmed, then record the card again`);
+    if (value.locator === undefined) return { id: value.id, quote: value.quote, sha256: value.sha256 };
+    if (typeof value.locator !== "string" || /[\r\n]|\p{Cc}/u.test(value.locator)) throw new Error(`${what}.locator: single-line text required; ${fix}`);
+    return { id: value.id, locator: boundedText(value.locator, `${what}.locator`, PASSAGE_LOCATOR_MAX), quote: value.quote, sha256: value.sha256 };
+  });
+}
 export const CARD_BYTES = 65_536;
 
 /** Who extracted a card, carried with it when it travels through the vault. */
@@ -21,10 +50,11 @@ export function validateCard(raw: unknown): Card {
   if (!Array.isArray(claims) || claims.length > 50) throw new Error("card.claims: list of at most 50");
   const card: Card = { summary: boundedText(raw.summary, "card.summary", 4000), claims: claims.map((c, i) => boundedText(c, `card.claims[${i}]`, 1000)) };
   for (const key of OPTIONAL) if (raw[key] !== undefined) card[key] = boundedText(raw[key], `card.${key}`, 4000);
+  if (raw.passages !== undefined) card.passages = passages(raw.passages);
   return card;
 }
 
-const HEX64 = /^[a-f0-9]{64}$/, FAMILY = /^[a-z0-9][a-z0-9 ._-]{0,47}$/;
+const FAMILY = /^[a-z0-9][a-z0-9 ._-]{0,47}$/;
 export function validateProvenance(raw: unknown, what: string): CardProvenance {
   if (!plain(raw)) throw new Error(`${what}: object required`);
   onlyKeys(raw, ["studySha256", "extractedAt", "extractor"], what);

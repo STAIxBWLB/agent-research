@@ -7,15 +7,18 @@ import { isVerified, loadCandidates, type Candidate } from "../lit/candidates.ts
 
 export const PAPER_DEPENDENCY_KINDS = ["dataset", "metric", "baseline", "model", "method", "software"] as const;
 export type PaperDependencyKind = typeof PAPER_DEPENDENCY_KINDS[number];
-export interface PaperPoint { id: string; claim: string; requires: string[]; evidence?: string[] }
+/** A claim passage binding: the cited key and a passage id on that reference's study-owned extraction card. */
+export interface PaperEvidencePassage { citekey: string; passageId: string }
+export interface PaperPoint { id: string; claim: string; requires: string[]; evidence?: string[]; evidencePassages?: PaperEvidencePassage[] }
 export interface PaperDependency { id: string; kind: PaperDependencyKind; name: string; cites?: string[]; waiver?: string }
 export interface PaperSection { id: string; heading: string; cites: string[]; points?: PaperPoint[] }
-export interface PaperPlan { v: 1 | 2 | 3; sections: PaperSection[]; dependencies?: PaperDependency[]; figures?: PaperFigure[] }
+export interface PaperPlan { v: 1 | 2 | 3 | 4; sections: PaperSection[]; dependencies?: PaperDependency[]; figures?: PaperFigure[] }
 export interface PaperPlanSnapshot { plan: PaperPlan; sha256: string }
 export interface PaperDependencyCoverage { cited: number; waived: number; total: number }
 export interface PaperPlanView { plan: PaperPlan | null; coverage: { routed: number; total: number }; dependencyCoverage: PaperDependencyCoverage; figureCoverage?: ReturnType<typeof figureCoverage> }
 export const PAPER_PLAN_BYTES = 65_536, PAPER_PLAN_SECTIONS = 64, PAPER_PLAN_CITES = 300;
 export const PAPER_PLAN_POINTS = 40, PAPER_POINT_CLAIM_CHARACTERS = 500, PAPER_POINT_EVIDENCE = 64, PAPER_POINT_EVIDENCE_BYTES = 4096;
+export const PAPER_POINT_PASSAGES = 20;
 export const PAPER_PLAN_DEPENDENCIES = 200, PAPER_DEPENDENCY_WAIVER_BYTES = 500;
 export type PaperPointEvidenceResolver = (ref: string) => PointEvidenceResolution;
 const next = "inspect ares lit list, run ares lit verify and ares lit bib as needed, then retry ares paper plan set <dir> --file PATH|-";
@@ -40,11 +43,23 @@ function pointReference(raw: unknown): string {
   if (raw.startsWith("card:") && raw.length > 5 && raw.slice(5).trim() === raw.slice(5) && !/\s/u.test(raw.slice(5))) return raw;
   invalid("point evidence must use card:<paper-id> or attempt:<16 lowercase hex digits>");
 }
+function evidencePassages(raw: unknown, scope: ReadonlySet<string>): PaperEvidencePassage[] {
+  if (!Array.isArray(raw) || raw.length > PAPER_POINT_PASSAGES) invalid(`point evidencePassages must be an array of at most ${PAPER_POINT_PASSAGES} entries`);
+  const seen = new Set<string>();
+  return raw.map((value): PaperEvidencePassage => {
+    const entry = object(value, ["citekey", "passageId"], "evidence passage");
+    if (typeof entry.citekey !== "string" || !scope.has(entry.citekey)) invalid("evidence passage citekey must be one of its section's citation keys");
+    if (typeof entry.passageId !== "string" || entry.passageId.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.passageId)) invalid("evidence passage passageId must be the lowercase hyphenated slug of a passage on that reference's card");
+    const key = `${entry.citekey}\0${entry.passageId}`;
+    if (seen.has(key)) invalid("evidence passages must be unique within each point"); seen.add(key);
+    return { citekey: entry.citekey, passageId: entry.passageId };
+  });
+}
 function points(raw: unknown, scope: ReadonlySet<string>, ids: Set<string>, resolver: PaperPointEvidenceResolver | undefined, resolutions: Map<string, PointEvidenceResolution>): PaperPoint[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw) || raw.length > PAPER_PLAN_POINTS) invalid("section points must be an array of at most 40 points");
   return raw.map((value): PaperPoint => {
-    const point = object(value, ["id", "claim", "requires", "evidence"], "point");
+    const point = object(value, ["id", "claim", "requires", "evidence", "evidencePassages"], "point");
     if (typeof point.id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(point.id) || point.id.length > 64) invalid("point id must be a lowercase alphanumeric hyphenated slug of 1..64 characters");
     if (ids.has(point.id)) invalid("point ids must be unique across the whole plan"); ids.add(point.id);
     if (typeof point.claim !== "string" || !point.claim.trim() || Array.from(point.claim).length > PAPER_POINT_CLAIM_CHARACTERS || /[\r\n]|\p{Zl}|\p{Zp}/u.test(point.claim) || Array.from(point.claim).some(character => character !== "\t" && /\p{Cc}/u.test(character))) invalid("point claim must be nonempty single-line text of at most 500 Unicode characters");
@@ -70,7 +85,8 @@ function points(raw: unknown, scope: ReadonlySet<string>, ids: Set<string>, reso
         return ref;
       });
     }
-    return { id: point.id, claim: point.claim, requires, ...(evidence === undefined ? {} : { evidence }) };
+    const passages = point.evidencePassages === undefined ? [] : evidencePassages(point.evidencePassages, scope);
+    return { id: point.id, claim: point.claim, requires, ...(evidence === undefined ? {} : { evidence }), ...(passages.length ? { evidencePassages: passages } : {}) };
   });
 }
 function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean): { keys: string[]; seen: Set<string> } {
@@ -118,7 +134,7 @@ function dependencies(raw: unknown, byKey: Map<string, Candidate[]>, verifiedKey
 }
 export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolveEvidence?: PaperPointEvidenceResolver, deferDependencyCitations = false): PaperPlan {
   const value = object(raw, ["v", "sections", "dependencies", "figures"], "plan");
-  if (value.v !== undefined && value.v !== 1 && value.v !== 2 && value.v !== 3) invalid("unsupported plan version; use a compatible version-1, version-2 or version-3 plan reader, keeping unsupported plan bytes unchanged");
+  if (value.v !== undefined && value.v !== 1 && value.v !== 2 && value.v !== 3 && value.v !== 4) invalid("unsupported plan version; use a compatible version-1 to version-4 plan reader, keeping unsupported plan bytes unchanged");
   if (!Array.isArray(value.sections) || value.sections.length > PAPER_PLAN_SECTIONS) invalid("sections must be an array of at most 64 sections");
   if (value.v === 1 && value.sections.some(section => plain(section) && Array.isArray(section.points) && section.points.length)) invalid("version-1 plan cannot contain writing points; omit v or use v: 2 for a points plan");
   if ((value.v === 1 || value.v === 2) && Array.isArray(value.dependencies) && value.dependencies.length) invalid(`version-${value.v} plan cannot contain experiment dependencies; omit v or use v: 3 for a dependencies plan`);
@@ -137,7 +153,12 @@ export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolve
     return { id: section.id, heading: section.heading, cites, ...(pointList.length ? { points: pointList } : {}) };
   });
   const dependencyList = dependencies(value.dependencies, byKey, verifiedKeys, !deferDependencyCitations);
-  const plan: PaperPlan = { v: value.v === 3 || dependencyList.length || figures !== undefined ? 3 : pointIds.size ? 2 : 1, sections, ...(dependencyList.length ? { dependencies: dependencyList } : {}), ...(figures === undefined ? {} : { figures }) };
+  // Presence of the field, even empty, decides the version check: normalization later drops an empty list.
+  const declared = value.sections.some(section => plain(section) && Array.isArray(section.points) && section.points.some(point => plain(point) && point.evidencePassages !== undefined));
+  if (declared && value.v !== undefined && value.v !== 4) invalid(`version-${value.v} plan cannot contain evidencePassages; omit v or use v: 4 for a claim-passage plan`);
+  const passages = sections.some(section => section.points?.some(point => point.evidencePassages));
+  if (passages && value.v !== undefined && value.v !== 4) invalid(`version-${value.v} plan cannot contain evidencePassages; omit v or use v: 4 for a claim-passage plan`);
+  const plan: PaperPlan = { v: value.v === 4 || passages ? 4 : value.v === 3 || dependencyList.length || figures !== undefined ? 3 : pointIds.size ? 2 : 1, sections, ...(dependencyList.length ? { dependencies: dependencyList } : {}), ...(figures === undefined ? {} : { figures }) };
   if (Buffer.byteLength(JSON.stringify(plan, null, 2) + "\n") > PAPER_PLAN_BYTES) invalid("formatted plan exceeds the 64 KiB bound; reduce sections, dependencies, citation keys or heading lengths");
   return plan;
 }
@@ -174,7 +195,7 @@ function snapshot(dir: string, candidates: Candidate[] | undefined, strictEviden
   catch { invalid("paper/plan.json is unreadable, non-regular or larger than 64 KiB; restore a readable regular file or reduce sections, citation keys or heading lengths if oversized"); }
   try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
   catch { invalid("paper/plan.json is not valid UTF-8 JSON"); }
-  if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3)) invalid("stored plan must carry supported v: 1, v: 2 or v: 3; use paper plan set to version an unversioned input, or a compatible ares reader while keeping unsupported version bytes unchanged");
+  if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3 && raw.v !== 4)) invalid("stored plan must carry supported v: 1, v: 2, v: 3 or v: 4; use paper plan set to version an unversioned input, or a compatible ares reader while keeping unsupported version bytes unchanged");
   const resolver: PaperPointEvidenceResolver = strictEvidence ? ref => resolvePointEvidence(target.dir, ref) : () => ({ resolved: true });
   const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true);
   if (plan.v !== raw.v) invalid("stored plan version does not match its declared content; use paper plan set to normalize the known plan format");
@@ -199,7 +220,7 @@ export function setPaperPlan(dirArg: string, raw: unknown, actor: Actor): PaperP
     let previous: unknown;
     try { previous = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(readBytesBounded(target.file, PAPER_PLAN_BYTES, {noFollow: true}))); }
     catch { invalid("previous paper/plan.json is unreadable, oversized or invalid JSON; restore the last valid bounded plan before replacing it"); }
-    if (plain(previous) && previous.v !== undefined && previous.v !== 1 && previous.v !== 2 && previous.v !== 3) invalid("unsupported stored plan version; use a compatible ares reader, keeping paper/plan.json unchanged");
+    if (plain(previous) && previous.v !== undefined && previous.v !== 1 && previous.v !== 2 && previous.v !== 3 && previous.v !== 4) invalid("unsupported stored plan version; use a compatible ares reader, keeping paper/plan.json unchanged");
   }
   const text = JSON.stringify(plan, null, 2) + "\n";
   if (Buffer.byteLength(text) > PAPER_PLAN_BYTES) invalid("formatted plan exceeds the 64 KiB bound; reduce sections, dependencies, citation keys or heading lengths");

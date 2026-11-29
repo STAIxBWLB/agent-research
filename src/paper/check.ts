@@ -15,7 +15,7 @@ import { MANUSCRIPT_BYTES, parsePlaceholders, resolvePlaceholders } from "./plac
 import { hygieneFindings, readPaperSettings, type HygieneCode } from "./hygiene.ts";
 import { readPaperPlanCheckSnapshot } from "./plan.ts";
 import { paperDependencyFindings, type DependencyFindingCode } from "./dependencies.ts";
-import { paperPointFindings, type PointFindingCode } from "./points.ts";
+import { paperPassageFindings, paperPointFindings, type ClaimPassageEvidence, type PointFindingCode } from "./points.ts";
 import { paperPlanFindings, type ScopeFindingCode } from "./scopes.ts";
 
 export const MAX_CODE_NUMBERS = 500;
@@ -219,6 +219,8 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
   }
   if (plan) for (const hit of paperPlanFindings(manuscript, masks.headingHidden, citationText, plan.plan, candidates)) findings.push({...hit, ...location(hit.start)});
   if (plan) for (const hit of paperPointFindings(dir, manuscript, masks.anchorHidden, masks.headingHidden, citationText, plan.plan)) findings.push({...hit, ...location(hit.start)});
+  const claimPassages: ClaimPassageEvidence[] = [];
+  if (plan) { const result = paperPassageFindings(dir, manuscript, masks.headingHidden, citationText, plan.plan, candidates); for (const hit of result.hits) findings.push({...hit, ...location(hit.start)}); claimPassages.push(...result.passages); }
   if (plan) for (const hit of paperDependencyFindings(citationText, plan.plan, candidates, protocolMetrics)) findings.push({...hit, ...location(hit.start)});
   const figures = plan?.plan.figures === undefined ? undefined : inspectFigures(dir, plan.plan.figures, masks.images);
   if (figures) for (const hit of figures.findings) findings.push({ ...hit, ...location(hit.start) });
@@ -235,5 +237,5 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
     catch (error) { unreadableCards.push({ citekey: key, id: candidate!.id, message: error instanceof Error ? error.message : "card unreadable; record it again with ares lit card" }); return []; }
     return card?.reused ? [{ citekey: key, id: candidate!.id, vault: card.reused.vault, note: card.reused.note, at: card.reused.at, provenance: card.reused.provenance }] : [];
   });
-  return { ok: !findings.some(f => f.severity === "blocking"), settings, manuscriptSha256: sha256(manuscript), ...(plan ? {planSha256: plan.sha256} : {}), rendered, ...(figures ? { figures: figures.evidence } : {}), placeholders: resolution.placeholders, findings: findings.sort((a, b) => a.start - b.start || a.code.localeCompare(b.code)), literals: resolution.literals, codeNumbers, codeNumberCount, citations, ...(reusedCards.length ? { reusedCards } : {}), ...(unreadableCards.length ? { unreadableCards } : {}) };
+  return { ok: !findings.some(f => f.severity === "blocking"), settings, manuscriptSha256: sha256(manuscript), ...(plan ? {planSha256: plan.sha256} : {}), rendered, ...(figures ? { figures: figures.evidence } : {}), ...(claimPassages.length ? { claimPassages } : {}), placeholders: resolution.placeholders, findings: findings.sort((a, b) => a.start - b.start || a.code.localeCompare(b.code)), literals: resolution.literals, codeNumbers, codeNumberCount, citations, ...(reusedCards.length ? { reusedCards } : {}), ...(unreadableCards.length ? { unreadableCards } : {}) };
 }
