@@ -104,7 +104,9 @@ test("late candidate reconciliation expires the evaluator launch with a wall-clo
   Object.assign(candidate, { running: false, finishedAt: new Date(fake.clock.value + 10_000).toISOString() });
   fake.clock.value += 141_000;
   await reconcileAttempts(dir, fake.ctx);
-  expect(showAttempt(dir, started.id)).toMatchObject({ status: "failed", reason: "wall-clock", error: expect.stringContaining("before the stage could launch") });
+  const finished = showAttempt(dir, started.id);
+  expect(finished).toMatchObject({ status: "failed", reason: "wall-clock", error: expect.stringContaining("before the stage could launch") });
+  expect(budgetUsage([finished]).wallHours).toBe(10 / 3600);
   expect(fake.containers.size).toBe(1);
 });
 
@@ -168,6 +170,7 @@ test("a prepared stage waits safely on a busy controller and resumes without a f
   try { attempt = await runAttempt(dir, request, fake.ctx); }
   finally { unlinkSync(lock); }
   expect(attempt.stages.candidate?.launchPending).toBe(true);
+  expect(attempt.error).toContain("ares attempt reconcile");
   expect(fake.containers.size).toBe(0);
   await reconcileAttempts(dir, fake.ctx);
   expect(showAttempt(dir, attempt.id).stages.candidate?.containerId).toBeDefined();
@@ -201,4 +204,57 @@ test("CLI and MCP store the same max-concurrent, and the plan cap isolates malfo
     expect(executed).toHaveLength(malformed ? 0 : 2);
     expect(result.nodes.map(node => node.status).sort()).toEqual(malformed ? ["failed", "failed", "failed"] : ["dispatched", "dispatched", "ready"]);
   }
+});
+
+test("default cap retains a verified running container when the start receipt is contended", async () => {
+  for (const recoverStart of [false, true]) {
+    const { dir, fake } = await setup();
+    if (recoverStart) fake.loseStartResponse();
+    const held = deferred();
+    let lock: Promise<void> | undefined;
+    const ctx = { ...fake.ctx, runner: async (req: Parameters<NonNullable<typeof fake.ctx.runner>>[0]) => {
+      const result = await fake.ctx.runner!(req);
+      const trigger = recoverStart ? req.command === "sh" && req.args.join(" ").includes("docker kill")
+        : req.command === "docker" && req.args[0] === "inspect";
+      if (!lock && trigger) lock = withLock(dir, () => held.promise);
+      return result;
+    } };
+    try { await expect(runAttempt(dir, request, ctx)).rejects.toThrow("study is locked"); }
+    finally { held.resolve(); await lock; }
+    const [attempt] = listAttempts(dir).attempts;
+    expect(attempt).toMatchObject({ status: "running" });
+    expect([...fake.containers.values()].map(container => container.running)).toEqual([true]);
+    expect(fake.requests.some(req => req.command === "docker" && req.args[0] === "kill")).toBe(false);
+    expect(readLedger(dir).some(event => event.type === "attempt.failed")).toBe(false);
+  }
+});
+
+test("late loss of a GPU evaluator charges only its observed candidate usage", async () => {
+  const { dir, fake } = await setup(gpuProtocol(1));
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2, gpu: { devices: [0], minFreeMemoryMb: 1, maxLoadRatio: 1 } }, actor));
+  const attempt = await runAttempt(dir, request, { ...fake.ctx, env: {} });
+  const candidate = fake.containers.get(attempt.stages.candidate!.containerName!)!;
+  fake.clock.value += 10_000;
+  Object.assign(candidate, { running: false, finishedAt: new Date(fake.clock.value).toISOString() });
+  await reconcileAttempts(dir, fake.ctx);
+  const advanced = showAttempt(dir, attempt.id);
+  fake.containers.delete(advanced.stages.evaluator!.containerName!);
+  fake.clock.value += 86_400_000;
+  await reconcileAttempts(dir, fake.ctx);
+  const lost = showAttempt(dir, attempt.id);
+  expect(lost.status).toBe("unknown");
+  expect(budgetUsage([lost])).toEqual({ attempts: 1, wallHours: 10 / 3600, gpuHours: 10 / 3600 });
+});
+
+test("observed parallel overruns settle at the wall and GPU reservation ceilings", async () => {
+  const { dir, fake } = await setup(gpuProtocol(1));
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2, gpu: { devices: [0], minFreeMemoryMb: 1, maxLoadRatio: 1 } }, actor));
+  const attempt = await runAttempt(dir, request, { ...fake.ctx, env: {} });
+  const candidate = fake.containers.get(attempt.stages.candidate!.containerName!)!;
+  fake.clock.value += 90_000;
+  Object.assign(candidate, { running: false, finishedAt: new Date(fake.clock.value).toISOString() });
+  await reconcileAttempts(dir, fake.ctx);
+  const failed = showAttempt(dir, attempt.id);
+  expect(failed).toMatchObject({ status: "failed", reason: "wall-clock" });
+  expect(budgetUsage([failed])).toEqual({ attempts: 1, wallHours: 60 / 3600, gpuHours: 60 / 3600 });
 });

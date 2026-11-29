@@ -206,30 +206,29 @@ export function budgetUsage(attempts: Attempt[], time = Date.now()) {
   let wallHours = 0, gpuHours = 0;
   for (const attempt of attempts) {
     if (Object.keys(attempt.stages).some(name => name !== "candidate" && name !== "evaluator")) throw new Error("budget: unsupported attempt stage kind prevents complete accounting; use an ares version that supports all recorded stages before starting another attempt, keeping the original records unchanged");
-    const stage = attempt.stages[attempt.stage];
+    const currentStage = attempt.stages[attempt.stage];
     const stages = [...Object.values(attempt.stages), ...(attempt.pipeline?.completed.filter(value => !value.reuse).map(value => value.record) ?? [])];
-    const parallel = (attempt.executor.maxConcurrentAttempts ?? 1) > 1;
-    const started = Date.parse(attempt.startedAt);
-    // SSH timing uses executor stage timestamps and the local admission timestamp.
-    // Ponytail: cap lost settlement at the reservation. Known exits use observed
-    // timestamps and can differ from wall time when the SSH host clock drifts.
-    const lost = parallel && attempt.status === "unknown";
-    const lastObserved = lost ? Math.min(started + attempt.protocol.limits.wallSeconds * 1000,
-      Math.max(started, ...stages.flatMap(stage => stage?.containerId ? [Date.parse((stage.exitCode !== undefined && stage.endedAt) || stage.startedAt)] : []))) : undefined;
-    const observedEnd = parallel && attempt.status !== "running" && stage?.exitCode !== undefined ? stage.endedAt : undefined;
-    const endedAt = observedEnd ?? attempt.endedAt;
-    const elapsed = Math.max(0, (lastObserved ?? (endedAt ? Date.parse(endedAt) : time)) - started) / 3_600_000;
+    const settled = (attempt.executor.maxConcurrentAttempts ?? 1) > 1 && attempt.status !== "running";
+    const started = Date.parse(attempt.startedAt), limits = attempt.protocol.limits;
+    // Ponytail: SSH observations use the executor clock. Reservation ceilings bound clock-skew overcharges.
+    const observed = () => Math.max(started, ...stages.flatMap(stage => stage?.containerId
+      ? [Date.parse((stage.exitCode !== undefined && stage.endedAt) || stage.startedAt)]
+      : []));
+    const end = settled
+      ? currentStage?.exitCode !== undefined && currentStage.endedAt ? Date.parse(currentStage.endedAt) : observed()
+      : attempt.endedAt ? Date.parse(attempt.endedAt) : time;
+    const elapsed = Math.max(0, end - started) / 3_600_000;
     if (!Number.isFinite(elapsed)) throw new Error("attempt timing: malformed; restore valid timestamps before starting an attempt");
-    wallHours += elapsed;
-    // Unknown kinds cannot be accounted for safely; read-only operations do not call this function.
+    wallHours += settled ? Math.min(elapsed, limits.wallSeconds / 3600) : elapsed;
     let attemptGpuHours = 0;
     for (const stage of stages) {
-    if (!stage) continue;
-    const end = stage.endedAt ? Date.parse(stage.endedAt) : attempt.endedAt ? Date.parse(attempt.endedAt) : time;
-    const hours = Math.max(0, end - Date.parse(stage.startedAt)) / 3_600_000;
-    if (!Number.isFinite(hours) || !Number.isFinite(stage.limits.gpus)) throw new Error("attempt timing: malformed; restore valid stage timestamps and limits before starting an attempt");
-    gpuHours += hours * stage.limits.gpus;
+      if (!stage || (settled && !stage.containerId)) continue;
+      const stageEnd = stage.endedAt && (!settled || stage.exitCode !== undefined) ? Date.parse(stage.endedAt) : end;
+      const hours = Math.max(0, stageEnd - Date.parse(stage.startedAt)) / 3_600_000;
+      if (!Number.isFinite(hours) || !Number.isFinite(stage.limits.gpus)) throw new Error("attempt timing: malformed; restore valid stage timestamps and limits before starting an attempt");
+      attemptGpuHours += hours * stage.limits.gpus;
     }
+    gpuHours += settled ? Math.min(attemptGpuHours, limits.gpus * limits.wallSeconds / 3600) : attemptGpuHours;
   }
   return { attempts: attempts.length, wallHours, gpuHours };
 }
@@ -275,6 +274,11 @@ async function withAttemptLock<T>(dir: string, parallel: boolean | (() => boolea
 }
 class AttemptControlBusyError extends Error {}
 class StartReceiptPending extends Error {}
+function startReceiptError(reserved: boolean, cause: unknown): StartReceiptPending {
+  const message = reserved ? "attempt: container is running or finished but its start receipt could not be saved; run ares attempt reconcile <dir> after the launch claim expires"
+    : cause instanceof Error ? cause.message : String(cause);
+  return new StartReceiptPending(message, { cause });
+}
 /** Serialize short control commands without changing records or ledger on read-only observations. */
 async function withControl<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   const path = join(dir, ".ares.control.lock"), token = randomUUID();
@@ -457,7 +461,7 @@ function boundedPipelineContext(dir: string, attempt: Attempt, ctx: AttemptConte
 function remainingWallSeconds(dir: string, attempt: Attempt, ctx: AttemptContext): number {
   if ((attempt.executor.maxConcurrentAttempts ?? 1) > 1) {
     const seconds = Math.floor((Date.parse(attempt.startedAt) + attempt.protocol.limits.wallSeconds * 1000 - now(ctx)) / 1000);
-    if (seconds < 1) throw new EvidenceError("wall-clock", "attempt: reserved wall budget exhausted");
+    if (seconds < 1) throw new EvidenceError("wall-clock", "attempt: reserved wall budget exhausted; increase protocol.limits.wallSeconds and approve design before retrying");
     return seconds;
   }
   if (!attempt.pipeline) return attempt.protocol.limits.wallSeconds;
@@ -624,7 +628,7 @@ async function launch(dir: string, attempt: Attempt, user: string, ctx: AttemptC
     verified = true;
     return await recordVerifiedStage(dir, attempt, state, ctx, "attempt.stage.started");
   } catch (error) {
-    if (reserved && verified) throw new StartReceiptPending("attempt: container is running or finished but its start receipt could not be saved; run ares attempt reconcile after the launch claim expires");
+    if (verified) throw startReceiptError(reserved, error);
     const cause: StartCause = error instanceof StartFailure ? error.cause : "other";
     if (!startedId) {
       try {
@@ -632,9 +636,11 @@ async function launch(dir: string, attempt: Attempt, user: string, ctx: AttemptC
         const state = await inspect(dir, attempt, ctx);
         if (state) {
           if (state.running) await startWatchdog(attempt.executor, attemptContainerName(attempt), remainingWallSeconds(dir, attempt, ctx), ctx.runner ?? spawnRunner, state.id);
+          verified = true;
           return await recordVerifiedStage(dir, attempt, state, ctx, "attempt.stage.recovered");
         }
-      } catch {
+      } catch (receiptError) {
+        if (verified) throw startReceiptError(reserved, receiptError);
         try { return await update(dir, attempt.id, ctx, current => { delete current.launching; current.reason = "executor-start-uncertain"; current.error = hostError(current, "container start confirmation").message; return "attempt.executor-error"; }); }
         catch (error) {
           if (reserved) throw new StartReceiptPending("attempt: container start could not be confirmed or recorded; run ares attempt reconcile after the launch claim expires");
@@ -817,11 +823,13 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
         return launch(dir, current, checked.user, ctx, protocol);
       });
     } catch (error) {
-      if (error instanceof StartReceiptPending) throw error;
+      if (error instanceof StartReceiptPending) throw parallel ? error : error.cause;
       if (parallel && error instanceof AttemptControlBusyError && preparationStep === "controller lock") {
         attempt = await update(dir, attempt.id, ctx, current => {
           if (current.status !== "running" || current.launching?.token !== claim) return undefined;
           current.stages.candidate!.launchPending = true;
+          current.reason = "executor-preflight";
+          current.error = "attempt: launch is waiting for another control operation; run ares attempt reconcile <dir> after it finishes";
           delete current.launching;
           return "attempt.executor-error";
         });
@@ -912,7 +920,7 @@ export async function reconcileAttempts(dirArg: string, ctx: AttemptContext): Pr
           const stopped = await inspect(dir, attempt, ctx);
           if (stopped) state = stopped;
           else if (attempt.pipeline) state = { ...state, running: false, exitCode: 137, finishedAt: at(ctx) };
-          if ((attempt.pipeline || reserved) && state.running) throw new EvidenceError("executor-stop", "attempt: container termination is not yet observed; the active slot and reservations remain held");
+          if ((attempt.pipeline || reserved) && state.running) throw new EvidenceError("executor-stop", "attempt: container termination is not yet observed; the active slot and reservations remain held; run ares attempt reconcile <dir> after checking the executor");
         }
         attempt = await captureStage(dir, attempt, ctx, true);
         const ended = state;
