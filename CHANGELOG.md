@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated `@staix/mcp-stdio` to 0.5.0. Unknown-argument diagnostics now list the fields accepted at that object level or say `no arguments accepted` when the schema declares none.
+
 ## [0.6.0] - 2026-11-28
 
 ### N-1 compatibility with 0.5.0
