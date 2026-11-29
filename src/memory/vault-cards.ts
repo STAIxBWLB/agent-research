@@ -7,12 +7,16 @@ import { boundedText, commit, onlyKeys, openStudy, plain, prepareCommit, readLed
  * Cross-study card reuse through vault-mem reference notes (#101). A reused card is a planning aid only:
  * nothing here touches verification, screening, gates or the bibliography.
  */
-export const VAULT_OUTPUT_BYTES = 262_144, CARD_SECTION = "ares card", MAX_CARD_IDS = 50;
+export const VAULT_OUTPUT_BYTES = 262_144, CARD_SECTION = "ares card", MAX_CARD_IDS = 50, REFERENCE_DOMAIN = "research", REFERENCE_TOPIC = "references";
 const VAULT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/, NOTE = /^[a-z0-9][a-z0-9._-]{0,199}$/, SHA = /^[a-f0-9]{64}$/;
-export interface VaultNoteRef { path: string; doi?: string; arxivId?: string }
+export interface VaultNoteRef { path: string; doi?: string; arxivId?: string; citekey?: string }
+/** Frontmatter for a new `type: reference` note; `source` carries the hashed-study provenance. */
+export interface ReferenceNote { stem: string; title: string; description: string; extra: { citekey?: string; doi?: string; arxiv_id?: string; year?: number; authors?: string[] }; source: { tool: "ares"; studySha256: string; candidate: string } }
 export interface VaultClient {
   /** Reference notes whose frontmatter doi/arxiv_id equals the identifier exactly. */
-  findReference(identifier: { doi?: string; arxivId?: string; citekey?: string; title?: string }): Promise<VaultNoteRef[]>;
+  findReference(identifier: { doi?: string; arxivId?: string; citekey?: string; title?: string; matchCitekey?: boolean }): Promise<VaultNoteRef[]>;
+  /** Create a validated reference note; vmem refuses an existing stem. Returns the written note path and hash. */
+  createReference?(note: ReferenceNote): Promise<{ path: string; sha256: string }>;
   /** The note's current hash and the ares card block, or undefined when the note has no card section. */
   readCard(path: string): Promise<{ hash: string; block?: string }>;
   /** Append the card section, guarded by the hash just read. */
@@ -61,8 +65,9 @@ export function createVaultClient(vault: string, cwd: string, runner: ProcessRun
         // A frontmatter block that does not close within the read bound is refused, never read as "no identifier".
         if (head === undefined) fail(`note ${path} has no complete frontmatter within 64 KiB`);
         const doi = /^doi:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1]?.toLowerCase(), arxivId = /^arxiv_id:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1]?.replace(/v\d+$/, "");
-        const arxivDoi = doi && /^10\.48550\/arxiv\.(.+)$/.exec(doi)?.[1];
-        if ((wantDoi && doi === wantDoi) || (wantArxiv && (arxivId === wantArxiv || arxivDoi === wantArxiv.toLowerCase()))) found.push({ path, ...(doi ? { doi } : {}), ...(arxivId ? { arxivId } : {}) });
+        const arxivDoi = doi && /^10\.48550\/arxiv\.(.+)$/.exec(doi)?.[1], citekey = /^citekey:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1];
+        const byCitekey = identifier.matchCitekey === true && !!identifier.citekey && citekey === identifier.citekey;
+        if ((wantDoi && doi === wantDoi) || (wantArxiv && (arxivId === wantArxiv || arxivDoi === wantArxiv.toLowerCase())) || byCitekey) found.push({ path, ...(doi ? { doi } : {}), ...(arxivId ? { arxivId } : {}), ...(citekey ? { citekey } : {}) });
       }
       return found;
     },
@@ -82,6 +87,17 @@ export function createVaultClient(vault: string, cwd: string, runner: ProcessRun
     async appendCard(path, expectedSha, markdown) {
       const { code, json } = await call(["append", vault, notePath(path), "--section", CARD_SECTION, "--markdown", markdown, "--expected-sha", expectedSha]);
       if (code !== 0 || !plain(json) || json.ok !== true || json.applied !== true) fail("append refused (the note may have changed or failed validation)");
+    },
+    async createReference(note) {
+      const values = [note.stem, note.title, note.description];
+      if (!NOTE.test(`${note.stem}.md`) || values.some(value => !term(value))) fail("refused a reference note field that is empty, multi-line or starts with -");
+      const { code, json } = await call(["new", vault, note.stem, "--type", "reference", "--domain", REFERENCE_DOMAIN, "--topics", REFERENCE_TOPIC, "--description", note.description, "--title", note.title, "--source", JSON.stringify(note.source), "--extra", JSON.stringify(note.extra)]);
+      const change = plain(json) && Array.isArray(json.changes) && plain(json.changes[0]) ? json.changes[0] : undefined;
+      if (code !== 0 || !plain(json) || json.ok !== true || json.applied !== true || !change || typeof change.sha256 !== "string" || !SHA.test(change.sha256)) {
+        const codes = plain(json) && Array.isArray(json.issues) ? [...new Set(json.issues.flatMap(issue => plain(issue) && typeof issue.code === "string" && /^V\d{2}$/.test(issue.code) ? [issue.code] : []))].join(", ") : "";
+        throw new Error(`vault-mem refused to create reference note ${note.stem}${codes ? ` (${codes})` : ""}; the note may already exist (V08) or the vault needs a "${REFERENCE_TOPIC}" MOC note (V02/V03); fix the vault, then preview again`);
+      }
+      return { path: `${note.stem}.md`, sha256: change.sha256 };
     },
     async replaceCard(path, expectedSha, oldBlock, newBlock) {
       const { code, json } = await call(["patch", vault, notePath(path), "--old", oldBlock, "--new", newBlock, "--expected-sha", expectedSha]);
@@ -223,4 +239,100 @@ export function listCards(dirArg: string) {
     const card = readCard(dir, c.id);
     return card ? [{ id: c.id, status: c.status, fields: CARD_FIELDS.filter(f => (card as unknown as Record<string, unknown>)[f] !== undefined), reused: card.reused ?? null }] : [];
   }) };
+}
+
+/**
+ * Reference-note export (#205 T2). Only included, identifier-verified candidates qualify. The plan reads the vault and
+ * binds every matched note hash into the fingerprint, so any vault change between preview and confirm refuses.
+ */
+type RefAction = "create" | "card" | "none";
+interface RefRow { id: string; action: RefAction; note: string; noteSha256: string | null; identifier: ReturnType<typeof identifierOf>; reference?: ReferenceNote; card?: { text: string; block?: string } }
+const stemOf = (c: Candidate) => {
+  const base = (c.citekey ?? c.id).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 150);
+  return `${base || "ref"}-${sha256(c.id).slice(0, 8)}`;
+};
+function referenceNote(c: Candidate, studyId: string): ReferenceNote {
+  const title = c.title.replace(/\s+/g, " ").trim().slice(0, 300).replace(/^-+/, "").trim() || "Untitled reference";
+  const lead = c.authors[0] ? `${c.authors[0].slice(0, 100)}${c.authors.length > 1 ? " et al." : ""}` : "Unknown author";
+  const description = `Reference: ${lead}${c.year ? `, ${c.year}` : ""}${c.doi ? `, doi ${c.doi}` : c.arxivId ? `, arXiv ${c.arxivId}` : ""}`;
+  return { stem: stemOf(c), title, description, source: { tool: "ares", studySha256: sha256(studyId), candidate: c.id },
+    extra: { ...(c.citekey ? { citekey: c.citekey } : {}), ...(c.doi ? { doi: c.doi } : {}), ...(c.arxivId ? { arxiv_id: c.arxivId.replace(/v\d+$/, "") } : {}), ...(c.year !== undefined ? { year: c.year } : {}), ...(c.authors.length ? { authors: c.authors.slice(0, 100) } : {}) } };
+}
+function refCandidates(dir: string, values: string[]): Candidate[] {
+  const candidates = loadCandidates(dir);
+  if (!values.length) {
+    const all = candidates.filter(c => c.status === "included" && isVerified(c) && (c.doi || c.arxivId));
+    if (!all.length) throw new Error("lit export-refs: no included, identifier-verified candidates; run ares lit screen and ares lit verify first");
+    if (all.length > MAX_CARD_IDS) throw new Error(`lit export-refs: ${all.length} candidates qualify; pass at most ${MAX_CARD_IDS} ids per run`);
+    return all;
+  }
+  return cardIds(values).map(id => {
+    const c = candidates.find(candidate => candidate.id === id);
+    if (!c) throw new Error(`lit export-refs: unknown candidate ${id}; check ares lit list`);
+    if (c.status !== "included") throw new Error(`lit export-refs: ${id} is not included; only included, identifier-verified references are exported`);
+    if (!isVerified(c) || !(c.doi || c.arxivId)) throw new Error(`lit export-refs: ${id} has no identifier verified in this study; run ares lit verify first`);
+    return c;
+  });
+}
+async function planRefs(dir: string, vault: string, values: string[], withCards: boolean, client: VaultClient) {
+  const { study } = openStudy(dir), events = readLedger(dir), rows: RefRow[] = [];
+  for (const c of refCandidates(dir, values)) {
+    const identifier = identifierOf(c), notes = await client.findReference({ ...identifier, matchCitekey: true });
+    if (notes.length > 1) throw new Error(`lit export-refs: ${c.id} matches ${notes.length} reference notes by doi, arxiv_id or citekey in vault ${vault}; merge or disambiguate them in the vault, then preview again`);
+    let card: RefRow["card"];
+    if (withCards) {
+      const own = readCard(dir, c.id), recorded = events.filter(e => e.type === "lit.card" && e.data.id === c.id).at(-1);
+      if (own && !own.reused && recorded) {
+        const { id: _id, reused: _r, ...fields } = own;
+        card = { text: payloadText({ v: 1, card: fields, provenance: { studySha256: sha256(study.id), extractedAt: recorded.at, extractor: { kind: recorded.actor.kind } } }) };
+      }
+    }
+    if (!notes.length) { rows.push({ id: c.id, action: "create", note: `${stemOf(c)}.md`, noteSha256: null, identifier, reference: referenceNote(c, study.id), ...(card ? { card } : {}) }); continue; }
+    const note = notes[0]!.path, current = await client.readCard(note);
+    // Existing notes only gain a card, and only one that is absent; an existing card section is never overwritten here.
+    const action: RefAction = card && current.block === undefined ? "card" : "none";
+    rows.push({ id: c.id, action, note, noteSha256: current.hash, identifier, ...(action === "card" ? { card } : {}) });
+  }
+  const fingerprint = sha256(JSON.stringify([vault, withCards, rows.map(r => [r.id, r.identifier, r.action, r.note, r.noteSha256, r.reference ?? null, r.card?.text ?? null])]));
+  return { rows, fingerprint };
+}
+const viewOf = (vault: string, fingerprint: string, rows: RefRow[]) => ({ vault, fingerprint, notes: rows.map(r => ({ id: r.id, action: r.action, note: r.note, withCard: r.card !== undefined, ...(r.reference ? { frontmatter: { type: "reference", ...r.reference.extra, source: r.reference.source } } : {}) })) });
+/** Write-free preview: the planned creates and card additions with the fingerprint that confirms them. */
+export async function previewRefExport(dirArg: string, vault: string, values: string[], withCards: boolean, client: VaultClient) {
+  const { dir } = openStudy(dirArg);
+  if (!VAULT_ID.test(vault)) throw new Error("--vault: registered vault id (lower-case letters, digits, - or _); list them with vmem vaults list");
+  const { rows, fingerprint } = await planRefs(dir, vault, values, withCards, client);
+  return { ...viewOf(vault, fingerprint, rows), wouldWrite: rows.some(r => r.action !== "none") };
+}
+/**
+ * Confirms the previewed plan. The gate and the largest receipt are checked under the lock before any vault write;
+ * the vault is re-read unlocked and a changed plan refuses as drift. Each write is a validated vmem write.
+ */
+export async function exportRefs(dirArg: string, vault: string, values: string[], withCards: boolean, fingerprint: string, actor: Actor, client: VaultClient, gate: GateCheck) {
+  const { dir } = openStudy(dirArg);
+  if (!client.createReference) throw new Error("lit export-refs: this vault client cannot create reference notes; upgrade vault-mem and retry");
+  const approval = await withLock(dir, () => gate());
+  const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, client);
+  if (current !== fingerprint) throw new Error("lit export-refs: the vault or the study changed since the preview (stale fingerprint); run ares lit export-refs again without --confirm and confirm its current fingerprint");
+  const receiptOf = (notes: { id: string; action: RefAction; note: string; sha256: string }[]): PendingEvent => ({ actor, type: "lit.refs.exported", data: { vault, fingerprint, notes } });
+  await withLock(dir, () => prepareCommit(dir, [], [...approval, receiptOf(rows.map(r => ({ id: r.id, action: r.action, note: "x".repeat(NOTE_PATH_MAX), sha256: "0".repeat(64) })))]));
+  const written: { id: string; action: RefAction; note: string; sha256: string }[] = [];
+  try {
+    for (const row of rows) {
+      if (row.action === "none") continue;
+      let note = row.note, hash = row.noteSha256;
+      if (row.action === "create") ({ path: note, sha256: hash } = await client.createReference(row.reference!));
+      if (row.card) {
+        const read = await client.readCard(note);
+        if (read.hash !== hash || read.block !== undefined) throw new Error(`lit export-refs: reference note ${note} changed during the export; inspect it, then preview again`);
+        await client.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```");
+        hash = (await client.readCard(note)).hash;
+      }
+      written.push({ id: row.id, action: row.action, note, sha256: hash! });
+    }
+  } finally {
+    // Receipt what reached the vault even when a later note fails, so the next preview shows the remaining work.
+    if (written.length) await withLock(dir, () => commit(dir, [], [...approval, receiptOf(written)]));
+  }
+  return { vault, fingerprint, written };
 }
