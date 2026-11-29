@@ -352,9 +352,11 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       if (gpuRequested && gpuValues.some(value => value === undefined)) throw new UsageError("executor GPU: incomplete settings; pass --gpu-devices, --gpu-min-free-memory-mb and --gpu-max-load-ratio together");
       const gpu = gpuRequested ? { devices: gpuValues[0]!.split(",").map(value => value.trim()), minFreeMemoryMb: Number(gpuValues[1]), maxLoadRatio: Number(gpuValues[2]) } : undefined;
       if (gpu && (!/^[0-9]{1,10}$/.test(gpuValues[1]!) || !/^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(gpuValues[2]!))) throw new UsageError("executor GPU: invalid thresholds; use decimal memory MB and a positive decimal load ratio");
+      const concurrency = str("--max-concurrent");
+      if (concurrency !== undefined && !/^[1-4]$/.test(concurrency)) throw new UsageError("--max-concurrent: expected an integer in 1..4");
       const cap = str("--retention-cap-bytes");
       if (cap !== undefined && !/^[0-9]{1,13}$/.test(cap)) throw new UsageError("--retention-cap-bytes: expected an integer byte count in 1..1099511627776");
-      result = await ops.executorSet(positional[0]!, { v: 1, kind, workdir, ...(cap !== undefined ? { retentionCapBytes: Number(cap) } : {}), ...(str("--host") !== undefined ? { host: str("--host") } : {}), ...(gpu ? { gpu } : {}) }, ctx); break;
+      result = await ops.executorSet(positional[0]!, { v: 1, kind, workdir, ...(concurrency === undefined ? {} : { maxConcurrentAttempts: Number(concurrency) }), ...(cap !== undefined ? { retentionCapBytes: Number(cap) } : {}), ...(str("--host") !== undefined ? { host: str("--host") } : {}), ...(gpu ? { gpu } : {}) }, ctx); break;
     }
     case "executor inputs hash": count(spec, positional, 2); result = await ops.executorInputsHash(positional[0]!, positional[1]!, ctx); break;
     case "executor check": {

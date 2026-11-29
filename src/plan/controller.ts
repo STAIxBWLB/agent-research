@@ -1,3 +1,4 @@
+import { readExecutor } from "../exp/executor.ts";
 import { CopilotAcceptError } from "../copilot.ts";
 import { boundHubTask, type HubClient, type HubObservation } from "./hub.ts";
 import { assertPlanOwner, commit, openStudy, readLedger, prepareCommit, requireGate, withLock, withPlanLock, StudyLockBusyError, type Actor, type PendingEvent, type PlanOwner } from "../study.ts";
@@ -155,8 +156,7 @@ export async function runPlan(dirArg: string, options: ControllerOptions, runtim
             if (definition.kind !== "step") continue;
             const slots = stepSlots(current);
             if (slots >= parallel) continue;
-            // A2 permits one active experiment attempt per study.
-            if (definition.command === "attempt.run" && current.nodes.some(n => n.status === "dispatched" && current.definition.nodes.find(d => d.id === n.id)?.kind === "step" && (current.definition.nodes.find(d => d.id === n.id) as StepNode).command === "attempt.run")) continue;
+            if (definition.command === "attempt.run" && attemptSlots(current) >= (readExecutor(dir)?.maxConcurrentAttempts ?? 1)) continue;
             let prepared: { attemptId?: string };
             try { prepared = await runtime.prepare(definition, node); }
             catch (error) { // Preparation is read-only; still record a correlated failed dispatch for visibility.
@@ -209,6 +209,11 @@ async function admit(dir: string, owner: PlanOwner, actor: Actor, snapshot: Plan
 
 function stepSlots(state: PlanState): number {
   return state.nodes.filter(n => n.kind === "step" && n.status === "dispatched").length;
+}
+
+function attemptSlots(state: PlanState): number {
+  const attempts = new Set(state.definition.nodes.filter(node => node.kind === "step" && node.command === "attempt.run").map(node => node.id));
+  return state.nodes.filter(node => node.status === "dispatched" && attempts.has(node.id)).length;
 }
 
 function nodeMode(policy: Autonomy, node: PlanNode) {

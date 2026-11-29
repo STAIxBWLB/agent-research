@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { boundedText, commit, openStudy, plain, readJsonFile, readTextBounded, requireExperiment, requireGate, sha256, withLock, StudyLockBusyError, type Actor, type PendingEvent } from "../study.ts";
 import { canonical, designBinding, sameProtocolInputs, frozenProtocol, validateStoredProtocol, protocolHash, readProtocol, readDesign, type Protocol } from "./protocol.ts";
-import { buildContainerArgs, dotRemoteGpus, probeGpuAdmission, GpuAdmissionDeferred, validateGpuDevices, validateContainerInputSources, executionPathsOverlap, verifyExecutorInputs, InputVerificationError, checkExecutorInputs, stageContainerName, readExecutor, runOnExecutor, shellQuote, spawnRunner, startWatchdog, type ContainerPaths, type GpuEnvironment, type Executor, type ProcessRunner, type Stage } from "./executor.ts";
+import { buildContainerArgs, dotRemoteGpus, probeGpuAdmission, gpuDeferred, GpuAdmissionDeferred, validateGpuDevices, validateContainerInputSources, executionPathsOverlap, verifyExecutorInputs, InputVerificationError, checkExecutorInputs, stageContainerName, readExecutor, runOnExecutor, shellQuote, spawnRunner, startWatchdog, type ContainerPaths, type GpuEnvironment, type Executor, type ProcessRunner, type Stage } from "./executor.ts";
 import { resolveSnapshot, transferSnapshot, transferTask } from "./snapshot.ts";
 import { screenCandidate, type ScreenSummary } from "./screen.ts";
 import { collectEvaluation as defaultEvaluationCollector, collectStageEvidence as defaultStageCollector, EvidenceError, MetricsError, OUTPUT_METADATA_BYTES, outputBudget, type StageEvidence } from "./metrics.ts";
@@ -206,7 +206,10 @@ export function budgetUsage(attempts: Attempt[], time = Date.now()) {
   let wallHours = 0, gpuHours = 0;
   for (const attempt of attempts) {
     if (Object.keys(attempt.stages).some(name => name !== "candidate" && name !== "evaluator")) throw new Error("budget: unsupported attempt stage kind prevents complete accounting; use an ares version that supports all recorded stages before starting another attempt, keeping the original records unchanged");
-    const elapsed = Math.max(0, (attempt.endedAt ? Date.parse(attempt.endedAt) : time) - Date.parse(attempt.startedAt)) / 3_600_000;
+    const stage = attempt.stages[attempt.stage];
+    const observedEnd = (attempt.executor.maxConcurrentAttempts ?? 1) > 1 && attempt.status !== "running" && attempt.status !== "unknown" && stage?.exitCode !== undefined ? stage.endedAt : undefined;
+    const end = observedEnd ?? attempt.endedAt;
+    const elapsed = Math.max(0, (end ? Date.parse(end) : time) - Date.parse(attempt.startedAt)) / 3_600_000;
     if (!Number.isFinite(elapsed)) throw new Error("attempt timing: malformed; restore valid timestamps before starting an attempt");
     wallHours += elapsed;
     // Unknown kinds cannot be accounted for safely; read-only operations do not call this function.
@@ -220,11 +223,18 @@ export function budgetUsage(attempts: Attempt[], time = Date.now()) {
   }
   return { attempts: attempts.length, wallHours, gpuHours };
 }
-function enforceBudget(protocol: Protocol, attempts: Attempt[], time: number): void {
-  const usage = budgetUsage(attempts, time);
+function enforceBudget(protocol: Protocol, attempts: Attempt[], time: number, reserve: boolean): void {
+  const usage = budgetUsage(reserve ? attempts.filter(a => a.status !== "running") : attempts, time);
+  if (reserve) {
+    usage.attempts = attempts.length;
+    for (const limits of [protocol.limits, ...attempts.filter(a => a.status === "running").map(a => a.protocol.limits)]) {
+      usage.wallHours += limits.wallSeconds / 3600;
+      usage.gpuHours += limits.gpus * limits.wallSeconds / 3600;
+    }
+  }
   for (const [key, used] of [["maxAttempts", usage.attempts], ["maxWallHours", usage.wallHours], ["maxGpuHours", usage.gpuHours]] as const) {
     if (key === "maxGpuHours" && protocol.limits.gpus === 0 && used === 0) continue;
-    if (used >= protocol.budget[key]) throw new Error(`budget ${key}: exhausted; raise protocol.budget.${key}, approve design again, and retry`);
+    if (reserve && key !== "maxAttempts" ? used > protocol.budget[key] : used >= protocol.budget[key]) throw new Error(`budget ${key}: exhausted; raise protocol.budget.${key}, approve design again, and retry`);
   }
 }
 function owner(ctx: AttemptContext): NonNullable<Attempt["launching"]> {
@@ -238,6 +248,19 @@ function alive(attempt: Attempt, ctx: AttemptContext): boolean {
   if (owner.host !== hostname()) return true;
   try { process.kill(owner.pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
+/** Parallel admission can briefly collide with another attempt's atomic record update. */
+async function withAttemptLock<T>(dir: string, parallel: boolean, fn: () => T | Promise<T>): Promise<T> {
+  const deadline = performance.now() + 2000;
+  for (;;) {
+    let acquired = false;
+    try { return await withLock(dir, () => { acquired = true; return fn(); }); }
+    catch (error) {
+      if (acquired || !parallel || !(error instanceof StudyLockBusyError) || performance.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+}
+class AttemptControlBusyError extends Error {}
 /** Serialize short control commands without changing records or ledger on read-only observations. */
 async function withControl<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   const path = join(dir, ".ares.control.lock"), token = randomUUID();
@@ -248,7 +271,7 @@ async function withControl<T>(dir: string, fn: () => Promise<T>): Promise<T> {
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       let age = 0; try { age = Date.now() - statSync(path).mtimeMs; } catch { /* owner removed it */ }
-      if (performance.now() - waitingSince >= 2000) throw new Error("attempt control: another operation is active; retry reconcile or cancel when it finishes (abandoned claims expire after 30 minutes)");
+      if (performance.now() - waitingSince >= 2000) throw new AttemptControlBusyError("attempt control: another operation is active; retry reconcile or cancel when it finishes (abandoned claims expire after 30 minutes)");
       if (age < -CONTROL_FUTURE_SKEW_MS || age >= CONTROL_STALE_MS) {
         try { unlinkSync(path); }
         catch (failure) { if ((failure as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("attempt control: abandoned lock could not be removed; restore study-directory ownership and permissions, then retry"); }
@@ -262,7 +285,7 @@ async function withControl<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   finally { try { if (readTextBounded(path, 128) === token) unlinkSync(path); } catch { /* stale owner must not remove a newer claim */ } }
 }
 async function update(dir: string, attemptId: string, ctx: AttemptContext, fn: (current: Attempt) => string | undefined, approvals: PendingEvent[] = [], completion?: (attempt: Attempt) => PendingEvent[]): Promise<Attempt> {
-  return withLock(dir, () => {
+  return withAttemptLock(dir, (showAttempt(dir, attemptId).executor.maxConcurrentAttempts ?? 1) > 1, () => {
     const scope = controlScope.getStore();
     if (scope?.dir === dir) {
       let currentToken: string | undefined;
@@ -418,6 +441,11 @@ function boundedPipelineContext(dir: string, attempt: Attempt, ctx: AttemptConte
   return bounded;
 }
 function remainingWallSeconds(dir: string, attempt: Attempt, ctx: AttemptContext): number {
+  if ((attempt.executor.maxConcurrentAttempts ?? 1) > 1) {
+    const seconds = Math.floor((Date.parse(attempt.startedAt) + attempt.protocol.limits.wallSeconds * 1000 - now(ctx)) / 1000);
+    if (seconds < 1) throw new EvidenceError("wall-clock", "attempt: reserved wall budget exhausted");
+    return seconds;
+  }
   if (!attempt.pipeline) return attempt.protocol.limits.wallSeconds;
   const usage = budgetUsage(load(dir), now(ctx)), budget = attempt.protocol.budget;
   const seconds = Math.floor(Math.min(
@@ -563,6 +591,7 @@ async function launch(dir: string, attempt: Attempt, user: string, ctx: AttemptC
   }
   let startedId: string | undefined;
   try {
+    if ((attempt.executor.maxConcurrentAttempts ?? 1) > 1) remainingWallSeconds(dir, attempt, ctx);
     const result = await runOnExecutor(attempt.executor, "docker", args, ctx.runner ?? spawnRunner);
     if (result.exitCode !== 0 || result.timedOut || result.truncated) throw new StartFailure(result.timedOut || result.truncated ? "other" : classifyStartFailure(result.exitCode, result.stderr));
     const cid = result.stdout.trim();
@@ -628,7 +657,7 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
   const controlCtx = ctx;
   const cleanupRunner = ctx.runner ?? spawnRunner;
   const dir = studyDir(dirArg), { study } = openStudy(dir);
-  const frozen = await withLock(dir, () => {
+  const frozen = await withAttemptLock(dir, (readExecutor(dir)?.maxConcurrentAttempts ?? 1) > 1, () => {
     requireCopilotAccept(dir, "hypotheses");
     const design = readDesign(dir), executor = readExecutor(dir);
     if (!design) throw new Error("protocol: missing; run ares protocol <dir> --file PATH before attempt run");
@@ -636,12 +665,14 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
     return { ...design, executor, finalSeeds: readFinalSeeds(dir, design.protocol) };
   });
   const definition = frozen.protocol, protocol = executionView(definition), executor = frozen.executor;
+  const cap = executor.maxConcurrentAttempts ?? 1;
+  const parallel = cap > 1;
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(study.id)) throw new Error("study id: invalid; restore the id generated by ares init before attempt run");
   const run = runName(options.run ?? "main"), label = boundedText(options.label ?? "baseline", "label", 128), seed = options.seed ?? protocol.seeds[0]!;
   if (!Number.isSafeInteger(seed) || !protocol.seeds.includes(seed)) throw new Error("seed: undeclared; choose a seed from protocol.seeds");
   if (frozen.finalSeeds?.seeds.includes(seed) && run !== "final") throw new Error("attempt seed: reserved for run final; choose a non-reserved exploratory seed");
-  if (run === "posthoc") await withLock(dir, () => requirePosthocClosed(dir));
-  const finalAuthorization = run === "final" ? await withLock(dir, () => authorizeFinalAttempt(dir, options.commit, seed)) : undefined;
+  if (run === "posthoc") await withAttemptLock(dir, parallel, () => requirePosthocClosed(dir));
+  const finalAuthorization = run === "final" ? await withAttemptLock(dir, parallel, () => authorizeFinalAttempt(dir, options.commit, seed)) : undefined;
   if (options.retry !== undefined) id(options.retry);
   const initialBinding = frozen.binding;
   const snapshot = await resolveSnapshot(options.repo, options.commit, ctx.runner ?? spawnRunner), hash = protocolHash(definition);
@@ -649,7 +680,7 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
   if (options.expectedId !== undefined && wanted !== options.expectedId) throw new Error("attempt identity: changed since plan intent; reconcile the plan node before retrying");
   const inputRoot = posix.join(executor.workdir, study.id, wanted);
   validateContainerInputSources(protocol, { snapshot: posix.join(inputRoot, "snapshot"), output: posix.join(inputRoot, "output"), evaluator: posix.join(inputRoot, "task", "evaluator"), result: posix.join(inputRoot, "result") });
-  const existingAttempt = await withLock(dir, () => load(dir).find(a => a.id === wanted)), existing = existingAttempt !== undefined;
+  const existingAttempt = await withAttemptLock(dir, parallel, () => load(dir).find(a => a.id === wanted)), existing = existingAttempt !== undefined;
   if (existingAttempt) existingReuseControls(existingAttempt, options);
   // The screen runs before any budget, record or container exists, so a hit costs nothing but the read.
   let screened: ScreenSummary | undefined;
@@ -657,7 +688,7 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
     const { hits, summary } = await screenCandidate(options.repo, snapshot.commit, definition.screen, protocol.inputs ?? {}, executor, ctx.runner ?? spawnRunner);
     if (hits.length) {
       // Ledger only: the rule and the candidate path stay, the matched text never does.
-      await withLock(dir, () => commit(dir, [], [{ actor: ctx.actor, type: "attempt.screen.refused", data: { commit: snapshot.commit, hits } }]));
+      await withAttemptLock(dir, parallel, () => commit(dir, [], [{ actor: ctx.actor, type: "attempt.screen.refused", data: { commit: snapshot.commit, hits } }]));
       throw new Error(`attempt screen: candidate commit ${snapshot.commit} carries material held out from the candidate (${hits.map(hit => `${hit.rule} ${hit.path}${hit.line === undefined ? "" : `:${hit.line}`}`).join(", ")}); remove that material from the candidate commit, or change the screen through an approved design change, then retry ares attempt run`);
     }
     screened = summary;
@@ -665,27 +696,44 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
   const verifiedInputs = !existing && protocol.inputs !== undefined ? await verifyExecutorInputs(executor, protocol, ctx.runner ?? spawnRunner) : undefined;
   let gpuDevices: string[] | undefined;
   if (!existing && protocol.limits.gpus > 0 && (executor.gpu || dotRemoteGpus(ctx.env ?? process.env))) {
-    const admission = await probeGpuAdmission(executor, protocol.limits.gpus, ctx.runner ?? spawnRunner, ctx.env ?? process.env);
+    const admission = await probeGpuAdmission(executor, protocol.limits.gpus, ctx.runner ?? spawnRunner, ctx.env ?? process.env, parallel);
     if (admission.status === "deferred") {
       // An overlapping duplicate may have admitted the same identity during this read-only probe.
-      const duplicate = await withLock(dir, () => load(dir).find(attempt => attempt.id === wanted));
-      if (duplicate) return duplicate;
+      const duplicate = await withAttemptLock(dir, parallel, () => load(dir).find(attempt => attempt.id === wanted));
+      if (duplicate) return existingReuseControls(duplicate, options);
       throw new GpuAdmissionDeferred(admission);
     }
     gpuDevices = admission.devices;
   }
   let created = false, reserved = false;
   let attempt: Attempt;
-  try { attempt = await withLock(dir, async () => {
+  try { attempt = await withAttemptLock(dir, parallel, async () => {
     requireCopilotAccept(dir, "hypotheses");
     if (run === "posthoc") requirePosthocClosed(dir);
     if (finalAuthorization && authorizeFinalAttempt(dir, options.commit, seed).binding !== finalAuthorization.binding) throw new Error("final inputs changed during snapshot resolution; approve the current final gate before retrying");
     const attempts = load(dir), existing = attempts.find(a => a.id === wanted); if (existing) return existingReuseControls(existing, options);
     if (designBinding(dir) !== initialBinding) throw new Error("design: changed while resolving the snapshot; approve the current design and retry attempt run");
     if (options.retry && !attempts.some(a => a.id === options.retry)) throw new Error("retry: attempt not found; choose an existing id from ares attempt list");
-    if (attempts.some(a => a.status === "running")) throw new Error("attempt: another attempt is running; reconcile or cancel it before starting a new one");
+    const currentExecutor = readExecutor(dir);
+    if ((parallel || (currentExecutor?.maxConcurrentAttempts ?? 1) > 1) && canonical(currentExecutor) !== canonical(executor)) throw new Error("executor: changed during admission; retry ares attempt run with the current executor");
+    const running = attempts.filter(a => a.status === "running");
+    if (running.length >= cap) throw new Error(parallel
+      ? `attempt: all ${cap} study slots are occupied; reconcile or cancel an attempt before retrying`
+      : "attempt: another attempt is running; reconcile or cancel it before starting a new one");
+    if (parallel && running.some(a => (a.executor.maxConcurrentAttempts ?? 1) === 1)) {
+      if (protocol.limits.gpus > 0 && running.some(a => a.protocol.limits.gpus > 0 && !a.gpuDevices)) throw new GpuAdmissionDeferred(gpuDeferred("devices"));
+      throw new Error("attempt: a legacy attempt is running; reconcile or cancel it before using parallel slots");
+    }
+    if (parallel && protocol.limits.gpus > 0) {
+      const occupied = new Set(running.flatMap(a => a.gpuDevices ?? []));
+      gpuDevices = gpuDevices?.filter(uuid => !occupied.has(uuid)).slice(0, protocol.limits.gpus);
+      if (gpuDevices?.length !== protocol.limits.gpus) throw new GpuAdmissionDeferred({
+        ...gpuDeferred("devices"),
+        message: "GPU admission deferred: too few eligible UUIDs are available to this study; configure eligible devices or reconcile an active attempt, then retry",
+      });
+    }
     const binding = designBinding(dir), approval = requireGate(dir, openStudy(dir).study, "design", () => binding);
-    enforceBudget(protocol, attempts, now(ctx));
+    enforceBudget(protocol, attempts, now(ctx), parallel);
     if (definition.v === 2) { await retainedOperation(executor, { op: "reserve", studyId: study.id, attemptId: wanted, ...(executor.retentionCapBytes === undefined ? {} : { capBytes: executor.retentionCapBytes }) }, cleanupRunner); reserved = true; }
     const root = posix.join(executor.workdir, study.id, wanted);
     const controlled = definition.v === 2 && (options.reuse === "eligible" || options.forceFresh === true);
@@ -696,7 +744,7 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
     commit(dir, [[file(dir, record), JSON.stringify(record, null, 2) + "\n", ATTEMPT_BYTES]], [{ actor: ctx.actor, type: "attempt.started", data: { id: wanted, run, seed, commit: record.commit, treeId: record.treeId, ...(screened === undefined ? {} : { screen: screened }) } }]);
     created = true; return record;
   }); } catch (error) {
-    if (reserved) await withLock(dir, async () => {
+    if (reserved) await withAttemptLock(dir, parallel, async () => {
       if (!load(dir).some(record => record.id === wanted)) await retainedOperation(executor, { op: "release", studyId: study.id, attemptId: wanted }, cleanupRunner);
     });
     throw error;
@@ -704,12 +752,13 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
   if (attempt.pipeline) ctx = boundedPipelineContext(dir, attempt, ctx);
   if (created) {
     let preparationStep = "executor check";
+    const claim = attempt.launching!.token;
     try {
       const checked = await checkExecutorInputs(attempt.executor, executionProtocol(dir, attempt), ctx.runner ?? spawnRunner);
       const root = posix.dirname(attempt.paths.snapshot), studyRoot = posix.dirname(root), base = executor.workdir;
       // Require a private, owned, physical root. Attempt mkdir is exclusive, never a shared pre-existing directory.
       const stageDirectories = attempt.pipeline ? attempt.pipeline.definition.candidate.stages.map(stage => posix.join(root, "stages", stage.name, "output")) : [];
-      const script = `set -eu; umask 077; base=${shellQuote(base)}; test -d "$base"; test ! -L "$base"; test -O "$base"; test "$(cd -P "$base" && pwd -P)" = "$base"; mode=$(stat -c %a "$base" 2>/dev/null || stat -f %Lp "$base"); test "$mode" = 700; study=${shellQuote(studyRoot)}; if test ! -e "$study"; then mkdir -m 700 "$study"; fi; test -d "$study"; test ! -L "$study"; test -O "$study"; mode=$(stat -c %a "$study" 2>/dev/null || stat -f %Lp "$study"); test "$mode" = 700; mkdir -m 700 ${shellQuote(root)}; mkdir -p -m 700 ${stageDirectories.length ? stageDirectories.map(shellQuote).join(" ") : shellQuote(posix.join(root, "stages"))}; mkdir -m 700 ${[attempt.paths.snapshot, ...(!attempt.pipeline ? [attempt.paths.output] : []), attempt.paths.result, posix.dirname(attempt.paths.evaluator)].map(shellQuote).join(" ")}`;
+      const script = `set -eu; umask 077; base=${shellQuote(base)}; test -d "$base"; test ! -L "$base"; test -O "$base"; test "$(cd -P "$base" && pwd -P)" = "$base"; mode=$(stat -c %a "$base" 2>/dev/null || stat -f %Lp "$base"); test "$mode" = 700; study=${shellQuote(studyRoot)}; if test ! -e "$study"; then mkdir -m 700 "$study" 2>/dev/null || test -d "$study"; fi; test -d "$study"; test ! -L "$study"; test -O "$study"; mode=$(stat -c %a "$study" 2>/dev/null || stat -f %Lp "$study"); test "$mode" = 700; mkdir -m 700 ${shellQuote(root)}; mkdir -p -m 700 ${stageDirectories.length ? stageDirectories.map(shellQuote).join(" ") : shellQuote(posix.join(root, "stages"))}; mkdir -m 700 ${[attempt.paths.snapshot, ...(!attempt.pipeline ? [attempt.paths.output] : []), attempt.paths.result, posix.dirname(attempt.paths.evaluator)].map(shellQuote).join(" ")}`;
       preparationStep = "private workspace preparation";
       await command(attempt, "private workspace preparation", "sh", ["-c", script], ctx);
       preparationStep = "snapshot transfer";
@@ -731,7 +780,6 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
       preparationStep = "design recheck";
       if (designBinding(dir) !== attempt.sealBinding) throw new Error("design changed during preparation");
       if (attempt.finalBinding && finalGateBinding(dir) !== attempt.finalBinding) throw new Error("final inputs changed during preparation");
-      const claim = attempt.launching!.token;
       attempt = await update(dir, attempt.id, ctx, current => { if (current.status !== "running" || current.launching?.token !== claim) throw new Error("attempt preparation: ownership changed; run ares attempt reconcile before retrying"); current.snapshotSha256 = transferred.sha256; current.stages.candidate = stageRecord(current, "candidate", checked.user, ctx); return "attempt.snapshot"; });
       preparationStep = "controller lock";
       attempt = await withControl(dir, async () => {
@@ -740,9 +788,18 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
         return launch(dir, current, checked.user, ctx, protocol);
       });
     } catch (error) {
-      if (!attempt.pipeline && error instanceof InputVerificationError) throw error;
-      const failure = attempt.pipeline ? pipelineFailureAt(dir, attempt, error, controlCtx) : undefined;
-      attempt = await update(dir, attempt.id, ctx, current => { if (current.status !== "running") return undefined; current.error = failure ? `${preparationStep}: ${failure.message}` : startupError(current, preparationStep); finish(current, "failed", failure?.reason ?? "preparation", ctx); return "attempt.failed"; });
+      if (parallel && error instanceof AttemptControlBusyError && preparationStep === "controller lock") {
+        attempt = await update(dir, attempt.id, ctx, current => {
+          if (current.status !== "running" || current.launching?.token !== claim) return undefined;
+          current.stages.candidate!.launchPending = true;
+          delete current.launching;
+          return "attempt.executor-error";
+        });
+      } else {
+        if (!attempt.pipeline && error instanceof InputVerificationError) throw error;
+        const failure = attempt.pipeline ? pipelineFailureAt(dir, attempt, error, controlCtx) : undefined;
+        attempt = await update(dir, attempt.id, ctx, current => { if (current.status !== "running") return undefined; current.error = failure ? `${preparationStep}: ${failure.message}` : startupError(current, preparationStep); finish(current, "failed", failure?.reason ?? "preparation", ctx); return "attempt.failed"; });
+      }
     }
   }
   if (attempt.pipeline && attempt.status === "failed") await reconcileRetentionReservations(dir, controlCtx);
@@ -751,7 +808,9 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
     while (attempt.status === "running") {
       await (ctx.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(delay);
       const previousStage = attempt.stage;
-      await reconcileAttempts(dir, controlCtx); attempt = showAttempt(dir, wanted);
+      try { await reconcileAttempts(dir, controlCtx); }
+      catch (error) { if (!parallel || !(error instanceof AttemptControlBusyError)) throw error; }
+      attempt = showAttempt(dir, wanted);
       delay = attempt.stage === previousStage ? Math.min(delay * 2, 30_000) : 1000;
     }
   }
@@ -813,8 +872,9 @@ export async function reconcileAttempts(dirArg: string, ctx: AttemptContext): Pr
       if (recovered) attempt = await recordVerifiedStage(dir, attempt, state, ctx, "attempt.stage.recovered");
       const stage = attempt.stages[attempt.stage];
       if (!stage) throw hostError(attempt, "stage record");
-      const deadline = (attempt.pipeline ? Date.parse(attempt.startedAt) : Date.parse(stage.startedAt)) + stage.limits.wallSeconds * 1000;
-      const usage = attempt.pipeline ? budgetUsage(load(dir), now(ctx)) : undefined;
+      const reserved = (attempt.executor.maxConcurrentAttempts ?? 1) > 1;
+      const deadline = (attempt.pipeline || reserved ? Date.parse(attempt.startedAt) : Date.parse(stage.startedAt)) + stage.limits.wallSeconds * 1000;
+      const usage = attempt.pipeline && !reserved ? budgetUsage(load(dir), now(ctx)) : undefined;
       const exhausted = usage && (usage.wallHours >= attempt.protocol.budget.maxWallHours || (attempt.protocol.limits.gpus > 0 && usage.gpuHours >= attempt.protocol.budget.maxGpuHours));
       if ((state.running && (now(ctx) >= deadline || exhausted)) || (!state.running && ((attempt.pipeline && (now(ctx) >= deadline || exhausted)) || (state.finishedAt !== undefined && Date.parse(state.finishedAt) >= deadline)))) {
         if (state.running) {
@@ -822,7 +882,7 @@ export async function reconcileAttempts(dirArg: string, ctx: AttemptContext): Pr
           const stopped = await inspect(dir, attempt, ctx);
           if (stopped) state = stopped;
           else if (attempt.pipeline) state = { ...state, running: false, exitCode: 137, finishedAt: at(ctx) };
-          if (attempt.pipeline && state.running) throw new EvidenceError("executor-stop", "pipeline: container termination is not yet observed; active attempt and retention reservation remain held");
+          if ((attempt.pipeline || reserved) && state.running) throw new EvidenceError("executor-stop", "attempt: container termination is not yet observed; the active slot and reservations remain held");
         }
         attempt = await captureStage(dir, attempt, ctx, true);
         const ended = state;
@@ -873,7 +933,7 @@ export async function reconcileAttempts(dirArg: string, ctx: AttemptContext): Pr
         try {
           const bounded = boundedPipelineContext(dir, attempt, ctx);
           evaluation = await (ctx.collectEvaluation ?? defaultEvaluationCollector)(attempt, bounded.runner ?? spawnRunner);
-          if (attempt.pipeline) remainingWallSeconds(dir, attempt, ctx);
+          if (attempt.pipeline || reserved) remainingWallSeconds(dir, attempt, ctx);
         }
         catch (error) {
           evaluation = undefined;
@@ -923,7 +983,7 @@ export async function reconcileAttempts(dirArg: string, ctx: AttemptContext): Pr
 async function reconcileRetentionReservations(dir: string, ctx: AttemptContext): Promise<void> {
   const executor = readExecutor(dir), { study } = openStudy(dir);
   if (!executor || (!load(dir).some(attempt => !!attempt.pipeline) && readProtocol(dir)?.v !== 2)) return;
-  if (load(dir).some(attempt => attempt.status === "running")) return;
+  if ((executor.maxConcurrentAttempts ?? 1) === 1 && load(dir).some(attempt => attempt.status === "running")) return;
   const view = await retainedOperation(executor, { op: "inspect", studyId: study.id }, ctx.runner ?? spawnRunner);
   for (const reservation of view.reservations ?? []) {
     if (!reservation.active) continue;
@@ -962,7 +1022,7 @@ export async function cancelAttempt(dirArg: string, wanted: string, reason: stri
       });
     }
     if (state?.running) { await command(attempt, "cancel kill", "docker", ["kill", state.id], ctx); state = await inspect(dir, attempt, ctx, true); }
-    if (attempt.pipeline && state?.running) throw hostError(attempt, "cancellation termination confirmation");
+    if ((attempt.pipeline || (attempt.executor.maxConcurrentAttempts ?? 1) > 1) && state?.running) throw hostError(attempt, "cancellation termination confirmation");
     if (state) attempt = await captureStage(dir, attempt, ctx, true);
     if (attempt.pipeline) await retainedOperation(attempt.executor, { op: "release", studyId: attempt.studyId, attemptId: attempt.id }, ctx.runner ?? spawnRunner);
     const ended = state;

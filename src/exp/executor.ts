@@ -5,7 +5,7 @@ import { commit, openStudy, plain, readJsonFile, requireExperiment, sha256, type
 import { readProtocol, canonicalExecutorPath, validateProtocol, type Protocol } from "./protocol.ts";
 
 export interface ExecutorGpu { devices: (number | string)[]; minFreeMemoryMb: number; maxLoadRatio: number }
-export interface Executor { v: 1; kind: "local" | "ssh"; host?: string; workdir: string; retentionCapBytes?: number; gpu?: ExecutorGpu }
+export interface Executor { v: 1; kind: "local" | "ssh"; host?: string; workdir: string; retentionCapBytes?: number; maxConcurrentAttempts?: number; gpu?: ExecutorGpu }
 export interface ProcessRequest {
   command: string; args: string[]; stdin?: Uint8Array | AsyncIterable<Uint8Array>;
   stdoutSink?: (chunk: Uint8Array) => void | Promise<void>; signal?: AbortSignal;
@@ -123,14 +123,16 @@ export function validateGpuDevices(raw: unknown, count: number): string[] {
 }
 export function validateExecutor(raw: unknown): Executor {
   if (!plain(raw)) throw new Error("executor: object required; pass kind and workdir to ares executor set");
-  const extra = Object.keys(raw).find(key => !["v", "kind", "host", "workdir", "gpu", "retentionCapBytes"].includes(key));
-  if (extra !== undefined) throw new Error(`executor: unknown field ${extra}; use only v, kind, host, workdir and optional gpu`);
+  const extra = Object.keys(raw).find(key => !["v", "kind", "host", "workdir", "gpu", "retentionCapBytes", "maxConcurrentAttempts"].includes(key));
+  if (extra !== undefined) throw new Error(`executor: unknown field ${extra}; use v, kind, host, workdir and optional gpu, retentionCapBytes or maxConcurrentAttempts`);
   if (raw.v !== 1 || (raw.kind !== "local" && raw.kind !== "ssh")) throw new Error("executor: invalid version or kind; set v to 1 and kind to local or ssh");
   if (raw.kind === "ssh" && (typeof raw.host !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw.host))) throw new Error("executor.host: invalid SSH alias; configure an SSH alias and pass its name only (letters, digits, dot, underscore or hyphen)");
   if (raw.kind === "local" && raw.host !== undefined) throw new Error("executor.host: local executor has no SSH host; remove host or set kind to ssh");
   if (raw.workdir === undefined || raw.workdir === null) throw new Error("executor.workdir: required with no default; run ares executor set <dir> --kind local|ssh [--host ALIAS] --workdir PATH using a private directory on the executor host");
   if (raw.retentionCapBytes !== undefined && (typeof raw.retentionCapBytes !== "number" || !Number.isSafeInteger(raw.retentionCapBytes) || raw.retentionCapBytes < 1 || raw.retentionCapBytes > 1024 ** 4)) throw new Error("executor.retentionCapBytes: expected 1..1099511627776 bytes");
-  return { v: 1, ...(raw.retentionCapBytes !== undefined ? { retentionCapBytes: raw.retentionCapBytes as number } : {}), kind: raw.kind, ...(raw.kind === "ssh" ? { host: raw.host as string } : {}), workdir: directory(raw.workdir, "executor.workdir"), ...(raw.gpu === undefined ? {} : { gpu: validateExecutorGpu(raw.gpu) }) };
+  const cap = raw.maxConcurrentAttempts;
+  if (cap !== undefined && (typeof cap !== "number" || !Number.isInteger(cap) || cap < 1 || cap > 4)) throw new Error("executor.maxConcurrentAttempts: expected an integer in 1..4; set --max-concurrent and retry");
+  return { v: 1, ...(cap === undefined ? {} : { maxConcurrentAttempts: cap }), ...(raw.retentionCapBytes !== undefined ? { retentionCapBytes: raw.retentionCapBytes as number } : {}), kind: raw.kind, ...(raw.kind === "ssh" ? { host: raw.host as string } : {}), workdir: directory(raw.workdir, "executor.workdir"), ...(raw.gpu === undefined ? {} : { gpu: validateExecutorGpu(raw.gpu) }) };
 }
 export function readExecutor(dir: string): Executor | undefined {
   const file = join(dir, "executor.json");
@@ -180,7 +182,7 @@ printf 'ARES_GPU_CPUS\n'
 if command -v nproc >/dev/null 2>&1; then nproc; else getconf _NPROCESSORS_ONLN; fi
 printf 'ARES_GPU_END\n'
 `;
-function gpuDeferred(reason: GpuDeferred["reason"]): GpuDeferred {
+export function gpuDeferred(reason: GpuDeferred["reason"]): GpuDeferred {
   const message = reason === "probe" ? "GPU admission deferred: probe unavailable or malformed; restore nvidia-smi, load and CPU telemetry before retrying" : reason === "load" ? "GPU admission deferred: load ratio exceeds the configured limit; retry after host pressure falls" : "GPU admission deferred: insufficient configured devices meet the free-memory requirement; free the configured devices or retry later";
   return { status: "deferred", reason, message, exitCode: 75 };
 }
@@ -220,7 +222,7 @@ export function dotRemoteGpus(env: GpuEnvironment): string[] | undefined {
   if (new Set(devices).size !== devices.length) leaseRefused("duplicate UUID", "pass distinct GPU UUIDs from dot remote hold, or unset it");
   return devices;
 }
-export async function probeGpuAdmission(executorArg: Executor, count: number, runner: ProcessRunner = spawnRunner, env: GpuEnvironment = process.env): Promise<GpuAdmission> {
+export async function probeGpuAdmission(executorArg: Executor, count: number, runner: ProcessRunner = spawnRunner, env: GpuEnvironment = process.env, allEligible = false): Promise<GpuAdmission> {
   const executor = validateExecutor(executorArg);
   if (!Number.isSafeInteger(count) || count < 0 || count > 64) throw new Error("GPU admission count: integer 0..64 required; use the protocol GPU count before retrying");
   if (count === 0) return { status: "admitted", devices: [] };
@@ -245,16 +247,16 @@ export async function probeGpuAdmission(executorArg: Executor, count: number, ru
     for (const uuid of leased) {
       const gpu = parsed.inventory.find(gpu => gpu.uuid === uuid);
       if (!gpu || gpu.memory < executor.gpu.minFreeMemoryMb) continue;
-      devices.push(gpu.uuid); if (devices.length === count) return { status: "admitted", devices };
+      devices.push(gpu.uuid); if (!allEligible && devices.length === count) return { status: "admitted", devices };
     }
-    return gpuDeferred("devices");
+    return devices.length >= count ? { status: "admitted", devices } : gpuDeferred("devices");
   }
   for (const selector of executor.gpu.devices) {
     const gpu = parsed.inventory.find(gpu => gpu.index === String(selector) || gpu.uuid === selector);
     if (!gpu || gpu.memory < executor.gpu.minFreeMemoryMb || devices.includes(gpu.uuid)) continue;
-    devices.push(gpu.uuid); if (devices.length === count) return { status: "admitted", devices };
+    devices.push(gpu.uuid); if (!allEligible && devices.length === count) return { status: "admitted", devices };
   }
-  return gpuDeferred("devices");
+  return devices.length >= count ? { status: "admitted", devices } : gpuDeferred("devices");
 }
 
 export interface InputManifest { sha256: string; files: number; bytes: number }
