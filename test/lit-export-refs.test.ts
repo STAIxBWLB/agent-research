@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { EXPORT_BUDGET_MS } from "../src/memory/vault-cards.ts";
+import { EXPORT_BUDGET_MS, widestRefEntry } from "../src/memory/vault-cards.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -209,4 +209,35 @@ test("review fixes: confirm stops inside a bound below the 10-minute lock reclai
   const created = Object.keys(vault.notes);
   expect(created).toHaveLength(1);
   expect(readLedger(s.dir).at(-1)).toMatchObject({ type: "lit.refs.exported", data: { notes: [{ id: VERIFIED, action: "create", note: created[0] }] } });
+});
+
+test("review fixes: the bound applies to every vmem subprocess, not only to each client method", async () => {
+  const s = await study(), vault = fakeVault({}), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [ARXIV], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  const real = Date.now(); let offset = 0, searches = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => real + offset);
+  // An arXiv lookup runs several searches inside one findReference; the clock passes the bound after the first.
+  const slow: ProcessRunner = async request => { if (request.args[0] === "search" && ++searches === 1) offset = EXPORT_BUDGET_MS + 1; return vault.runner(request); };
+  try {
+    await expect(ops.exportReferences(s.dir, [ARXIV], { vault: "test-vault", confirm: preview.fingerprint }, { ...ctx, runner: slow })).rejects.toThrow(/reached its 8-minute bound/);
+  } finally { clock.mockRestore(); }
+  expect(searches).toBe(1);
+  expect(Object.keys(vault.notes)).toHaveLength(0);
+});
+
+test("review fixes: the ledger preflight covers the widest receipt, an append without a reported hash", async () => {
+  const s = await study(), note = `${"a".repeat(197)}.md`, vault = fakeVault({ [note]: existing("arxiv_id", "2502.04321") });
+  await ops.card(s.dir, ARXIV, { summary: "Synthetic summary." }, s.ctx);
+  const noHash: ProcessRunner = async request => {
+    const result = await vault.runner(request);
+    return request.args[0] === "append" ? { ...result, stdout: JSON.stringify({ ok: true, applied: true, changes: [] }) } : result;
+  };
+  const ctx = { ...s.ctx, runner: noHash };
+  const preview = await ops.exportReferences(s.dir, [ARXIV], { vault: "test-vault", withCards: true }, ctx) as { fingerprint: string };
+  await ops.exportReferences(s.dir, [ARXIV], { vault: "test-vault", withCards: true, confirm: preview.fingerprint }, ctx);
+  const receipt = readLedger(s.dir).at(-1)!;
+  expect(receipt).toMatchObject({ type: "lit.refs.exported", data: { notes: [{ note, card: true, cardHashUnknown: true }] } });
+  // The preflighted receipt (same vault and fingerprint, widest entry per row) is never shorter than what is committed.
+  const preflight = { ...receipt.data, notes: [widestRefEntry({ id: ARXIV, action: "card" })] };
+  expect(Buffer.byteLength(JSON.stringify(preflight))).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify(receipt.data)));
 });

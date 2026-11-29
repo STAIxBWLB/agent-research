@@ -27,10 +27,12 @@ export interface VaultClient {
 
 function fail(what: string): never { throw new Error(`vault-mem ${what}; check vmem --version and vmem status, then retry`); }
 /** The process boundary returns projections only; raw output and note bodies never reach errors or the study. */
-export function createVaultClient(vault: string, cwd: string, runner: ProcessRunner = spawnRunner, env: NodeJS.ProcessEnv = process.env): VaultClient {
+/** `beforeCall` runs before every vmem subprocess and may throw to stop the operation (the export-refs time bound). */
+export function createVaultClient(vault: string, cwd: string, runner: ProcessRunner = spawnRunner, env: NodeJS.ProcessEnv = process.env, beforeCall?: () => void): VaultClient {
   if (!VAULT_ID.test(vault)) throw new Error("--vault: registered vault id (lower-case letters, digits, - or _); list them with vmem vaults list");
   const context = Object.fromEntries([...PROCESS_CONTEXT_ENV_KEYS, "HOME", "PATH", "VMEM_HOME"].flatMap(key => env[key] === undefined ? [] : [[key, env[key]!]]));
   const call = async (args: string[], stdin?: string): Promise<{ code: number; json: unknown; unknownSection: boolean }> => {
+    beforeCall?.();
     let result;
     try { result = await runner({ command: "vmem", args: [...args, "--json"], cwd, env: context, ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin, "utf8") }), maxOutputBytes: VAULT_OUTPUT_BYTES, timeoutMs: 30_000 }); }
     catch { fail("spawn failure (is vmem on PATH?)"); }
@@ -168,6 +170,12 @@ export type GateCheck = () => PendingEvent[];
 const NOTE_PATH_MAX = 200;
 /** Every vmem call starts inside this budget and ends within 30 s, so the receipt commit lands by about 8.5 minutes, before the 10-minute lock reclaim. */
 export const EXPORT_BUDGET_MS = 8 * 60_000;
+/** The `beforeCall` guard for an export-refs confirm: refuses any vmem subprocess that would start after EXPORT_BUDGET_MS. */
+export function exportDeadline(started = Date.now()) {
+  return () => {
+    if (Date.now() - started > EXPORT_BUDGET_MS) throw new Error(`lit export-refs: the export reached its ${EXPORT_BUDGET_MS / 60_000}-minute bound before every note was written; the written notes are receipted, so preview again to finish the rest, or pass fewer ids`);
+  };
+}
 /**
  * Writes each card to the single matching reference note. The study lock is held only to check the gate, the fingerprint
  * and the receipt capacity, and to commit the receipt, never across vmem calls; each vault write is guarded by the note
@@ -312,48 +320,40 @@ export async function previewRefExport(dirArg: string, vault: string, values: st
   const { rows, fingerprint } = await planRefs(dir, vault, values, withCards, client);
   return { ...viewOf(vault, fingerprint, rows), wouldWrite: rows.some(r => r.action !== "none") };
 }
+/** The widest receipt entry a row can produce (the longest note path, a card append with no reported hash), for the ledger preflight. */
+export const widestRefEntry = (row: { id: string; action: RefAction }) => ({ id: row.id, action: row.action, note: "x".repeat(NOTE_PATH_MAX), sha256: "0".repeat(64), card: true, cardHashUnknown: true });
 /**
  * Confirms the previewed plan. The study lock is held for the whole confirm, so no screening, verification or card
  * change can land between planning and the receipt. Under that lock the vault plan is rebuilt, the gate is checked
  * against the current screen binding and the largest receipt is preflighted, all before any vault write.
+ * The lock is reclaimable after 10 minutes, so the caller builds `client` with `exportDeadline()` as its `beforeCall`:
+ * no vmem subprocess (30 s each) then starts after EXPORT_BUDGET_MS, and the receipt lands before any reclaim.
  */
 export async function exportRefs(dirArg: string, vault: string, values: string[], withCards: boolean, fingerprint: string, actor: Actor, client: VaultClient, gate: GateCheck) {
   const { dir } = openStudy(dirArg);
   const create = client.createReference?.bind(client);
   if (!create) throw new Error("lit export-refs: this vault client cannot create reference notes; upgrade vault-mem and retry");
   const receiptOf = (notes: { id: string; action: RefAction; note: string; sha256: string; card?: boolean; cardHashUnknown?: boolean }[]): PendingEvent => ({ actor, type: "lit.refs.exported", data: { vault, fingerprint, notes } });
-  // The study lock is reclaimable after 10 minutes, so no vmem call (at most 30 s each) starts after EXPORT_BUDGET_MS;
-  // the receipt commit then lands before any other command can reclaim the lock.
-  const started = Date.now(), within = () => {
-    if (Date.now() - started > EXPORT_BUDGET_MS) throw new Error(`lit export-refs: the export reached its ${EXPORT_BUDGET_MS / 60_000}-minute bound before every note was written; the written notes are receipted, so preview again to finish the rest, or pass fewer ids`);
-  };
-  const guarded: VaultClient = {
-    findReference: async identifier => { within(); return client.findReference(identifier); },
-    readCard: async path => { within(); return client.readCard(path); },
-    appendCard: async (path, sha, markdown) => { within(); return client.appendCard(path, sha, markdown); },
-    replaceCard: async (path, sha, oldBlock, newBlock) => { within(); return client.replaceCard(path, sha, oldBlock, newBlock); },
-  };
   return withLock(dir, async () => {
-    const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, guarded);
+    const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, client);
     if (current !== fingerprint) throw new Error("lit export-refs: the vault or the study changed since the preview (stale fingerprint); run ares lit export-refs again without --confirm and confirm its current fingerprint");
     const approval = gate();
-    prepareCommit(dir, [], [...approval, receiptOf(rows.map(r => ({ id: r.id, action: r.action, note: "x".repeat(NOTE_PATH_MAX), sha256: "0".repeat(64), card: true })))]);
+    prepareCommit(dir, [], [...approval, receiptOf(rows.map(widestRefEntry))]);
     const written: { id: string; action: RefAction; note: string; sha256: string; card?: boolean; cardHashUnknown?: boolean }[] = [];
     try {
       for (const row of rows) {
         if (row.action === "none") continue;
         let note = row.note, hash = row.noteSha256;
         if (row.action === "create") {
-          within();
           ({ path: note, sha256: hash } = await create(row.reference!));
           // A confirmed create is receipted at once, so a later append failure still leaves its record.
           written.push({ id: row.id, action: "create", note, sha256: hash });
         }
         if (row.card) {
-          const read = await guarded.readCard(note);
+          const read = await client.readCard(note);
           if (read.hash !== hash || read.block !== undefined) throw new Error(`lit export-refs: reference note ${note} changed during the export; inspect it, then preview again`);
           // The append's own write result carries the post-write hash; it is receipted before any further vault call.
-          const reported = await guarded.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```"), entry = written.find(item => item.id === row.id);
+          const reported = await client.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```"), entry = written.find(item => item.id === row.id);
           const record = { sha256: reported ?? read.hash, card: true, ...(reported ? {} : { cardHashUnknown: true }) };
           if (entry) Object.assign(entry, record);
           else written.push({ id: row.id, action: row.action, note, ...record });
