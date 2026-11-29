@@ -19,8 +19,8 @@ export interface VaultClient {
   createReference?(note: ReferenceNote): Promise<{ path: string; sha256: string }>;
   /** The note's current hash and the ares card block, or undefined when the note has no card section. */
   readCard(path: string): Promise<{ hash: string; block?: string }>;
-  /** Append the card section, guarded by the hash just read. */
-  appendCard(path: string, expectedSha: string, markdown: string): Promise<void>;
+  /** Append the card section, guarded by the hash just read. Returns the post-write hash vmem reports, when it reports one. */
+  appendCard(path: string, expectedSha: string, markdown: string): Promise<string | undefined>;
   /** Replace an existing card section's block, guarded by the hash just read. */
   replaceCard(path: string, expectedSha: string, oldBlock: string, newBlock: string): Promise<void>;
 }
@@ -91,6 +91,8 @@ export function createVaultClient(vault: string, cwd: string, runner: ProcessRun
     async appendCard(path, expectedSha, markdown) {
       const { code, json } = await call(["append", vault, notePath(path), "--section", CARD_SECTION, "--markdown", markdown, "--expected-sha", expectedSha]);
       if (code !== 0 || !plain(json) || json.ok !== true || json.applied !== true) fail("append refused (the note may have changed or failed validation)");
+      const change = Array.isArray(json.changes) && plain(json.changes[0]) ? json.changes[0] : undefined;
+      return change && typeof change.sha256 === "string" && SHA.test(change.sha256) ? change.sha256 : undefined;
     },
     async createReference(note) {
       const values = [note.stem, note.title, note.description];
@@ -164,6 +166,8 @@ export function previewCardExport(dirArg: string, vault: string, values: string[
 /** Returns the scope-gate approval events to carry in the command's commit, or throws when the gate refuses. */
 export type GateCheck = () => PendingEvent[];
 const NOTE_PATH_MAX = 200;
+/** Every vmem call starts inside this budget and ends within 30 s, so the receipt commit lands by about 8.5 minutes, before the 10-minute lock reclaim. */
+export const EXPORT_BUDGET_MS = 8 * 60_000;
 /**
  * Writes each card to the single matching reference note. The study lock is held only to check the gate, the fingerprint
  * and the receipt capacity, and to commit the receipt, never across vmem calls; each vault write is guarded by the note
@@ -317,29 +321,42 @@ export async function exportRefs(dirArg: string, vault: string, values: string[]
   const { dir } = openStudy(dirArg);
   const create = client.createReference?.bind(client);
   if (!create) throw new Error("lit export-refs: this vault client cannot create reference notes; upgrade vault-mem and retry");
-  const receiptOf = (notes: { id: string; action: RefAction; note: string; sha256: string; card?: boolean }[]): PendingEvent => ({ actor, type: "lit.refs.exported", data: { vault, fingerprint, notes } });
+  const receiptOf = (notes: { id: string; action: RefAction; note: string; sha256: string; card?: boolean; cardHashUnknown?: boolean }[]): PendingEvent => ({ actor, type: "lit.refs.exported", data: { vault, fingerprint, notes } });
+  // The study lock is reclaimable after 10 minutes, so no vmem call (at most 30 s each) starts after EXPORT_BUDGET_MS;
+  // the receipt commit then lands before any other command can reclaim the lock.
+  const started = Date.now(), within = () => {
+    if (Date.now() - started > EXPORT_BUDGET_MS) throw new Error(`lit export-refs: the export reached its ${EXPORT_BUDGET_MS / 60_000}-minute bound before every note was written; the written notes are receipted, so preview again to finish the rest, or pass fewer ids`);
+  };
+  const guarded: VaultClient = {
+    findReference: async identifier => { within(); return client.findReference(identifier); },
+    readCard: async path => { within(); return client.readCard(path); },
+    appendCard: async (path, sha, markdown) => { within(); return client.appendCard(path, sha, markdown); },
+    replaceCard: async (path, sha, oldBlock, newBlock) => { within(); return client.replaceCard(path, sha, oldBlock, newBlock); },
+  };
   return withLock(dir, async () => {
-    const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, client);
+    const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, guarded);
     if (current !== fingerprint) throw new Error("lit export-refs: the vault or the study changed since the preview (stale fingerprint); run ares lit export-refs again without --confirm and confirm its current fingerprint");
     const approval = gate();
     prepareCommit(dir, [], [...approval, receiptOf(rows.map(r => ({ id: r.id, action: r.action, note: "x".repeat(NOTE_PATH_MAX), sha256: "0".repeat(64), card: true })))]);
-    const written: { id: string; action: RefAction; note: string; sha256: string; card?: boolean }[] = [];
+    const written: { id: string; action: RefAction; note: string; sha256: string; card?: boolean; cardHashUnknown?: boolean }[] = [];
     try {
       for (const row of rows) {
         if (row.action === "none") continue;
         let note = row.note, hash = row.noteSha256;
         if (row.action === "create") {
+          within();
           ({ path: note, sha256: hash } = await create(row.reference!));
           // A confirmed create is receipted at once, so a later append failure still leaves its record.
           written.push({ id: row.id, action: "create", note, sha256: hash });
         }
         if (row.card) {
-          const read = await client.readCard(note);
+          const read = await guarded.readCard(note);
           if (read.hash !== hash || read.block !== undefined) throw new Error(`lit export-refs: reference note ${note} changed during the export; inspect it, then preview again`);
-          await client.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```");
-          const after = (await client.readCard(note)).hash, entry = written.find(item => item.id === row.id);
-          if (entry) { entry.sha256 = after; entry.card = true; }
-          else written.push({ id: row.id, action: row.action, note, sha256: after, card: true });
+          // The append's own write result carries the post-write hash; it is receipted before any further vault call.
+          const reported = await guarded.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```"), entry = written.find(item => item.id === row.id);
+          const record = { sha256: reported ?? read.hash, card: true, ...(reported ? {} : { cardHashUnknown: true }) };
+          if (entry) Object.assign(entry, record);
+          else written.push({ id: row.id, action: row.action, note, ...record });
         }
       }
     } finally {

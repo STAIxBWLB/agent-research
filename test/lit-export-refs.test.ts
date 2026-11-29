@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { EXPORT_BUDGET_MS } from "../src/memory/vault-cards.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -43,7 +44,7 @@ function fakeVault(notes: Record<string, string>) {
       return reply(0, { path: target, hash: hash(note), content: `## ${section}\n${found[1]}` });
     }
     if (opt(args, "--expected-sha") !== hash(note)) return reply(1, { ok: false });
-    if (verb === "append") { notes[target!] = `${note}\n## ${opt(args, "--section")}\n\n${opt(args, "--markdown")}\n`; return reply(0, { ok: true, applied: true }); }
+    if (verb === "append") { notes[target!] = `${note}\n## ${opt(args, "--section")}\n\n${opt(args, "--markdown")}\n`; return reply(0, { ok: true, applied: true, changes: [{ path: `notes/${target}`, beforeSha: hash(note), sha256: hash(notes[target!]!) }] }); }
     return reply(2, {});
   };
   return { runner, notes, calls };
@@ -179,4 +180,33 @@ test("review fixes: a create followed by a failed card append is still receipted
 test("review fixes: an excluded id names the recovery", async () => {
   const s = await study(), ctx = { ...s.ctx, runner: fakeVault({}).runner };
   await expect(ops.exportReferences(s.dir, [EXCLUDED], { vault: "test-vault" }, ctx)).rejects.toThrow(/is excluded; pass only ids shown as included by ares lit list --status included, or rescreen it with ares lit screen/);
+});
+
+test("review fixes: a successful append is receipted from its write result even when the readback fails", async () => {
+  const s = await study(), vault = fakeVault({ "arxiv-ref.md": existing("arxiv_id", "2502.04321") });
+  await ops.card(s.dir, ARXIV, { summary: "Synthetic summary." }, s.ctx);
+  let appended = false;
+  const failingShow: ProcessRunner = async request => {
+    if (appended && request.args[0] === "show") return { exitCode: 1, stdout: "", stderr: "" };
+    const result = await vault.runner(request); if (request.args[0] === "append") appended = true; return result;
+  };
+  const preview = await ops.exportReferences(s.dir, [ARXIV], { vault: "test-vault", withCards: true }, { ...s.ctx, runner: vault.runner }) as { fingerprint: string };
+  await ops.exportReferences(s.dir, [ARXIV], { vault: "test-vault", withCards: true, confirm: preview.fingerprint }, { ...s.ctx, runner: failingShow });
+  expect(readLedger(s.dir).at(-1)).toMatchObject({ type: "lit.refs.exported", data: { notes: [{ id: ARXIV, action: "card", note: "arxiv-ref.md", card: true, sha256: hash(vault.notes["arxiv-ref.md"]!) }] } });
+});
+
+test("review fixes: confirm stops inside a bound below the 10-minute lock reclaim and receipts what it wrote", async () => {
+  // Each vmem call starts only inside the budget and is capped at 30 s, so the last one ends by budget + 30 s, before reclaim.
+  expect(EXPORT_BUDGET_MS + 30_000).toBeLessThan(10 * 60_000);
+  const s = await study(), vault = fakeVault({}), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED, ARXIV], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  const real = Date.now(); let offset = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => real + offset);
+  const slow: ProcessRunner = async request => { const result = await vault.runner(request); if (request.args[0] === "new") offset = EXPORT_BUDGET_MS + 1; return result; };
+  try {
+    await expect(ops.exportReferences(s.dir, [VERIFIED, ARXIV], { vault: "test-vault", confirm: preview.fingerprint }, { ...ctx, runner: slow })).rejects.toThrow(/reached its 8-minute bound.*receipted, so preview again/);
+  } finally { clock.mockRestore(); }
+  const created = Object.keys(vault.notes);
+  expect(created).toHaveLength(1);
+  expect(readLedger(s.dir).at(-1)).toMatchObject({ type: "lit.refs.exported", data: { notes: [{ id: VERIFIED, action: "create", note: created[0] }] } });
 });
