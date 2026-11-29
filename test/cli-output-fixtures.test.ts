@@ -44,9 +44,9 @@ for (const { id, input, options, expected } of fixture<TextCase[]>("text.json"))
   test(`cli-output v1 text ${id}`, () => expect(terminalText(input, options)).toBe(expected));
 }
 
-type WrapCase = { id: string; input: string; columns?: number; hang?: number; expected: string[] };
-for (const { id, input, columns, hang, expected } of fixture<WrapCase[]>("wrap.json")) {
-  test(`cli-output v1 wrap ${id}`, () => expect(wrap(input, columns, hang)).toEqual(expected));
+type WrapCase = { id: string; input: string; columns?: number; hang?: number; split?: Parameters<typeof wrap>[5]; expected: string[] };
+for (const { id, input, columns, hang, split, expected } of fixture<WrapCase[]>("wrap.json")) {
+  test(`cli-output v1 wrap ${id}`, () => expect(wrap(input, columns, hang, undefined, undefined, split)).toEqual(expected));
 }
 
 type SpanWrapCase = {
