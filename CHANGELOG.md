@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Updated `@staix/mcp-stdio` to 0.5.0. Unknown-argument diagnostics now list the fields accepted at that object level or say `no arguments accepted` when the schema declares none.
+- Updated `@staix/cli-output` to 0.1.4 and replayed its opt-in wrapping and table fixtures. Default CLI rendering stays the same.
 
 ## [0.6.0] - 2026-11-28
 
