@@ -67,7 +67,7 @@ const existing = (key: string, value: string) => `---\ntype: reference\n${key}: 
 
 test("AC1: preview writes nothing, unverified or excluded candidates refuse, and confirm creates notes and records lit.refs.exported", async () => {
   const s = await study(), vault = fakeVault({ "arxiv-ref.md": existing("arxiv_id", "2502.04321") }), ctx = { ...s.ctx, runner: vault.runner };
-  for (const id of [EXCLUDED, UNVERIFIED]) await expect(ops.exportReferences(s.dir, [id], { vault: "test-vault" }, ctx)).rejects.toThrow(/lit export-refs: .*(not included|no identifier verified)/);
+  for (const id of [EXCLUDED, UNVERIFIED]) await expect(ops.exportReferences(s.dir, [id], { vault: "test-vault" }, ctx)).rejects.toThrow(/lit export-refs: .*(is excluded|no identifier verified)/);
   const before = ledgerBytes(s.dir), notesBefore = JSON.stringify(vault.notes);
   const preview = await ops.exportReferences(s.dir, [], { vault: "test-vault" }, ctx) as { fingerprint: string; notes: { id: string; action: string; note: string; frontmatter?: Record<string, unknown> }[]; wouldWrite: boolean };
   expect(preview.wouldWrite).toBe(true);
@@ -136,4 +136,47 @@ test("CLI, MCP and the command table register lit export-refs", async () => {
   expect(validArguments({ study: "/synthetic", vault: "test-vault", extra: 1 }, tool.inputSchema)).toBe(false);
   const s = await study(), vault = fakeVault({});
   await expect(run(["lit", "export-refs", s.dir, "--json"], {}, { http: s.ctx.http, runner: vault.runner })).rejects.toThrow(/--vault is required/);
+});
+
+test("review fixes: confirm holds the study lock, so a rescreen during vault reads cannot land before the writes", async () => {
+  const s = await study(), vault = fakeVault({}), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  let attempted: Promise<unknown> | undefined;
+  const racing: ProcessRunner = async request => {
+    if (request.args[0] === "search" && !attempted) attempted = ops.screen(s.dir, [VERIFIED], "exclude", "race", s.ctx).catch(error => error);
+    return vault.runner(request);
+  };
+  await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: preview.fingerprint }, { ...ctx, runner: racing });
+  expect(String(await attempted)).toMatch(/lock/i);
+  expect(readLedger(s.dir).some(e => e.type === "lit.screen" && e.data.decision === "exclude")).toBe(false);
+});
+
+test("review fixes: a same-citekey note with a different doi is a conflict, never a match", async () => {
+  const s = await study(), conflicting = `---\ntype: reference\ndoi: 10.9999/other\ncitekey: verified2026\n---\n\n# Other\n`;
+  const vault = fakeVault({ "other.md": conflicting }), ctx = { ...s.ctx, runner: vault.runner };
+  await ops.card(s.dir, VERIFIED, { summary: "Synthetic summary." }, s.ctx);
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", withCards: true }, ctx)).rejects.toThrow(/other\.md has citekey verified2026 but a different doi or arxiv_id; rename the citekey/);
+  expect(vault.notes["other.md"]).toBe(conflicting);
+  // A note carrying only the citekey (no comparable identifier) still matches by citekey.
+  const keyOnly = fakeVault({ "key.md": `---\ntype: reference\ncitekey: verified2026\n---\n\n# Key\n` });
+  const plan = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...ctx, runner: keyOnly.runner }) as { notes: { note: string; action: string }[] };
+  expect(plan.notes).toMatchObject([{ note: "key.md", action: "none" }]);
+});
+
+test("review fixes: a create followed by a failed card append is still receipted with the created hash", async () => {
+  const s = await study(), vault = fakeVault({});
+  await ops.card(s.dir, VERIFIED, { summary: "Synthetic summary." }, s.ctx);
+  const failingAppend: ProcessRunner = async request => request.args[0] === "append" ? { exitCode: 1, stdout: JSON.stringify({ ok: false }), stderr: "" } : vault.runner(request);
+  const ctx = { ...s.ctx, runner: failingAppend };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", withCards: true }, ctx) as { fingerprint: string; notes: { action: string; withCard: boolean }[] };
+  expect(preview.notes).toMatchObject([{ action: "create", withCard: true }]);
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", withCards: true, confirm: preview.fingerprint }, ctx)).rejects.toThrow(/append refused/);
+  const note = Object.keys(vault.notes)[0]!, last = readLedger(s.dir).at(-1)!;
+  expect(last).toMatchObject({ type: "lit.refs.exported", data: { notes: [{ id: VERIFIED, action: "create", note, sha256: hash(vault.notes[note]!) }] } });
+  expect((last.data.notes as { card?: boolean }[])[0]!.card).toBeUndefined();
+});
+
+test("review fixes: an excluded id names the recovery", async () => {
+  const s = await study(), ctx = { ...s.ctx, runner: fakeVault({}).runner };
+  await expect(ops.exportReferences(s.dir, [EXCLUDED], { vault: "test-vault" }, ctx)).rejects.toThrow(/is excluded; pass only ids shown as included by ares lit list --status included, or rescreen it with ares lit screen/);
 });

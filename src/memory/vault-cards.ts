@@ -66,7 +66,11 @@ export function createVaultClient(vault: string, cwd: string, runner: ProcessRun
         if (head === undefined) fail(`note ${path} has no complete frontmatter within 64 KiB`);
         const doi = /^doi:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1]?.toLowerCase(), arxivId = /^arxiv_id:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1]?.replace(/v\d+$/, "");
         const arxivDoi = doi && /^10\.48550\/arxiv\.(.+)$/.exec(doi)?.[1], citekey = /^citekey:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1];
-        const byCitekey = identifier.matchCitekey === true && !!identifier.citekey && citekey === identifier.citekey;
+        // A citekey is only a fallback: a note whose own doi/arxiv_id differs from the candidate's is a conflict, never a match.
+        const sameCitekey = identifier.matchCitekey === true && !!identifier.citekey && citekey === identifier.citekey;
+        const conflicting = (!!doi || !!arxivId) && !(wantDoi && doi === wantDoi) && !(wantArxiv && (arxivId === wantArxiv || arxivDoi === wantArxiv.toLowerCase()));
+        if (sameCitekey && conflicting) throw new Error(`lit export-refs: reference note ${path} has citekey ${identifier.citekey} but a different doi or arxiv_id; rename the citekey in one of them, then preview again`);
+        const byCitekey = sameCitekey && !conflicting;
         if ((wantDoi && doi === wantDoi) || (wantArxiv && (arxivId === wantArxiv || arxivDoi === wantArxiv.toLowerCase())) || byCitekey) found.push({ path, ...(doi ? { doi } : {}), ...(arxivId ? { arxivId } : {}), ...(citekey ? { citekey } : {}) });
       }
       return found;
@@ -269,7 +273,7 @@ function refCandidates(dir: string, values: string[]): Candidate[] {
   return cardIds(values).map(id => {
     const c = candidates.find(candidate => candidate.id === id);
     if (!c) throw new Error(`lit export-refs: unknown candidate ${id}; check ares lit list`);
-    if (c.status !== "included") throw new Error(`lit export-refs: ${id} is not included; only included, identifier-verified references are exported`);
+    if (c.status !== "included") throw new Error(`lit export-refs: ${id} is ${c.status}; pass only ids shown as included by ares lit list --status included, or rescreen it with ares lit screen <dir> ${id} --include --reason TEXT`);
     if (!isVerified(c) || !(c.doi || c.arxivId)) throw new Error(`lit export-refs: ${id} has no identifier verified in this study; run ares lit verify first`);
     return c;
   });
@@ -305,34 +309,43 @@ export async function previewRefExport(dirArg: string, vault: string, values: st
   return { ...viewOf(vault, fingerprint, rows), wouldWrite: rows.some(r => r.action !== "none") };
 }
 /**
- * Confirms the previewed plan. The gate and the largest receipt are checked under the lock before any vault write;
- * the vault is re-read unlocked and a changed plan refuses as drift. Each write is a validated vmem write.
+ * Confirms the previewed plan. The study lock is held for the whole confirm, so no screening, verification or card
+ * change can land between planning and the receipt. Under that lock the vault plan is rebuilt, the gate is checked
+ * against the current screen binding and the largest receipt is preflighted, all before any vault write.
  */
 export async function exportRefs(dirArg: string, vault: string, values: string[], withCards: boolean, fingerprint: string, actor: Actor, client: VaultClient, gate: GateCheck) {
   const { dir } = openStudy(dirArg);
-  if (!client.createReference) throw new Error("lit export-refs: this vault client cannot create reference notes; upgrade vault-mem and retry");
-  const approval = await withLock(dir, () => gate());
-  const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, client);
-  if (current !== fingerprint) throw new Error("lit export-refs: the vault or the study changed since the preview (stale fingerprint); run ares lit export-refs again without --confirm and confirm its current fingerprint");
-  const receiptOf = (notes: { id: string; action: RefAction; note: string; sha256: string }[]): PendingEvent => ({ actor, type: "lit.refs.exported", data: { vault, fingerprint, notes } });
-  await withLock(dir, () => prepareCommit(dir, [], [...approval, receiptOf(rows.map(r => ({ id: r.id, action: r.action, note: "x".repeat(NOTE_PATH_MAX), sha256: "0".repeat(64) })))]));
-  const written: { id: string; action: RefAction; note: string; sha256: string }[] = [];
-  try {
-    for (const row of rows) {
-      if (row.action === "none") continue;
-      let note = row.note, hash = row.noteSha256;
-      if (row.action === "create") ({ path: note, sha256: hash } = await client.createReference(row.reference!));
-      if (row.card) {
-        const read = await client.readCard(note);
-        if (read.hash !== hash || read.block !== undefined) throw new Error(`lit export-refs: reference note ${note} changed during the export; inspect it, then preview again`);
-        await client.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```");
-        hash = (await client.readCard(note)).hash;
+  const create = client.createReference?.bind(client);
+  if (!create) throw new Error("lit export-refs: this vault client cannot create reference notes; upgrade vault-mem and retry");
+  const receiptOf = (notes: { id: string; action: RefAction; note: string; sha256: string; card?: boolean }[]): PendingEvent => ({ actor, type: "lit.refs.exported", data: { vault, fingerprint, notes } });
+  return withLock(dir, async () => {
+    const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, client);
+    if (current !== fingerprint) throw new Error("lit export-refs: the vault or the study changed since the preview (stale fingerprint); run ares lit export-refs again without --confirm and confirm its current fingerprint");
+    const approval = gate();
+    prepareCommit(dir, [], [...approval, receiptOf(rows.map(r => ({ id: r.id, action: r.action, note: "x".repeat(NOTE_PATH_MAX), sha256: "0".repeat(64), card: true })))]);
+    const written: { id: string; action: RefAction; note: string; sha256: string; card?: boolean }[] = [];
+    try {
+      for (const row of rows) {
+        if (row.action === "none") continue;
+        let note = row.note, hash = row.noteSha256;
+        if (row.action === "create") {
+          ({ path: note, sha256: hash } = await create(row.reference!));
+          // A confirmed create is receipted at once, so a later append failure still leaves its record.
+          written.push({ id: row.id, action: "create", note, sha256: hash });
+        }
+        if (row.card) {
+          const read = await client.readCard(note);
+          if (read.hash !== hash || read.block !== undefined) throw new Error(`lit export-refs: reference note ${note} changed during the export; inspect it, then preview again`);
+          await client.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```");
+          const after = (await client.readCard(note)).hash, entry = written.find(item => item.id === row.id);
+          if (entry) { entry.sha256 = after; entry.card = true; }
+          else written.push({ id: row.id, action: row.action, note, sha256: after, card: true });
+        }
       }
-      written.push({ id: row.id, action: row.action, note, sha256: hash! });
+    } finally {
+      // Receipt what reached the vault even when a later operation fails, so the next preview shows the remaining work.
+      if (written.length) commit(dir, [], [...approval, receiptOf(written)]);
     }
-  } finally {
-    // Receipt what reached the vault even when a later note fails, so the next preview shows the remaining work.
-    if (written.length) await withLock(dir, () => commit(dir, [], [...approval, receiptOf(written)]));
-  }
-  return { vault, fingerprint, written };
+    return { vault, fingerprint, written };
+  });
 }
