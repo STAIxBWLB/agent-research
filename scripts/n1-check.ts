@@ -2,10 +2,11 @@
 // Network job (CI "n1"): resolves N-1 from npm, installs it into a private temp prefix and checks CLI, MCP and
 // study/ledger compatibility against this checkout. `bun run check` never runs it.
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readBytesBounded, readTextBounded, STUDY_BYTES } from "../src/study.ts";
+import { passageHash } from "../src/lit/cards.ts";
 import { compareManifests, resolveN1, studyFormatCheck, type ManifestLike } from "./n1-lib.ts";
 
 const OUTPUT_BYTES = 4 * 1024 * 1024, LEDGER_BYTES = 16 * 1024 * 1024, PACKAGE = "@staix/agent-research";
@@ -181,6 +182,16 @@ async function main(): Promise<void> {
     } else if (read.code !== 0) fail(`N-1 advertises study v${format.version} but failed to read a checkout study (exit ${read.code}); the checkout must write studies N-1 can read, fix the study writer and rerun bun scripts/n1-check.ts`);
     if (!latestBytes.equals(readBytesBounded(join(latest, "study.json"), STUDY_BYTES))) fail(`N-1 changed study v${format.version} bytes while ${format.expect === "refuse" ? "refusing" : "reading"}; N-1 status must stay read-only, so investigate the N-1 reader and rerun bun scripts/n1-check.ts`);
     console.log(format.expect === "refuse" ? `n1: N-1 refuses checkout study v${format.version} with its unsupported-version error, bytes unchanged` : `n1: N-1 reads checkout study v${format.version} without rewriting bytes`);
+    // #205: a study whose extraction card carries passages stays readable by N-1 status and lit list, bytes unchanged.
+    if (format.expect === "read") {
+      const quote = "Synthetic n1 passage text for a card.", cards = join(latest, "literature", "cards"), card = join(cards, "synthetic-n1.json");
+      mkdirSync(cards, { recursive: true });
+      writeFileSync(card, JSON.stringify({ id: "doi:10.0000/synthetic-n1", summary: "Synthetic summary.", claims: [], passages: [{ id: "p-one", quote, sha256: passageHash(quote) }] }, null, 2) + "\n");
+      const cardBytes = readBytesBounded(card, 65_536);
+      for (const args of [["status", latest, "--json"], ["lit", "list", latest, "--json"]]) json(await old(...args), `N-1 ${args.slice(0, 2).join(" ")} on a checkout study with card passages`, STEPS.n1);
+      if (!cardBytes.equals(readBytesBounded(card, 65_536)) || !latestBytes.equals(readBytesBounded(join(latest, "study.json"), STUDY_BYTES))) fail(`N-1 rewrote a checkout study or card with passages during reads; status and lit list must stay read-only, investigate the N-1 reader and rerun bun scripts/n1-check.ts`);
+      console.log("n1: N-1 status and lit list read a checkout study whose card has passages, bytes unchanged");
+    }
     await checkN1Harness(old, next, work);
     console.log("n1: N-1 reads a checkout harness round (status, gate list, harness show) and the checkout reads an N-1 round, bytes unchanged");
     console.log("n1: ok");

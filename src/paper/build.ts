@@ -7,6 +7,7 @@ import { assertWritable, commit, openStudy, plain, readLedger, readTextBounded, 
 import { checkPaper } from "./check.ts";
 import { MANUSCRIPT_BYTES } from "./placeholders.ts";
 import { readPaperPlanSnapshot } from "./plan.ts";
+import type { ClaimPassageEvidence } from "./points.ts";
 
 export const PAPER_EVIDENCE_BYTES = 8 * 1024 * 1024;
 interface EvidenceBody {
@@ -17,14 +18,24 @@ interface EvidenceBody {
     source: { file: string; sha256: string };
   }[];
 }
-export type PaperEvidence = EvidenceBody & ({ v: 1 } | { v: 2; planSha256: string } | { v: 3; planSha256: string; figures: FigureEvidence[] });
+export type PaperEvidence = EvidenceBody & ({ v: 1 } | { v: 2; planSha256: string } | { v: 3; planSha256: string; figures: FigureEvidence[] } | { v: 4; planSha256: string; figures?: FigureEvidence[]; claimPassages: ClaimPassageEvidence[] });
+const HASH = /^[a-f0-9]{64}$/, SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+function validClaimPassages(raw: unknown): raw is ClaimPassageEvidence[] {
+  return Array.isArray(raw) && raw.length > 0 && raw.length <= 40 * 64 * 20 && raw.every(row => plain(row) && Object.keys(row).every(key => ["pointId", "citekey", "passageId", "cardId", "sha256"].includes(key))
+    && typeof row.pointId === "string" && SLUG.test(row.pointId) && typeof row.passageId === "string" && SLUG.test(row.passageId)
+    && typeof row.citekey === "string" && row.citekey.length > 0 && typeof row.cardId === "string" && row.cardId.length > 0 && typeof row.sha256 === "string" && HASH.test(row.sha256));
+}
 /** Legacy evidence stays readable; plan-bound evidence requires a reader that understands its binding. */
-export function paperEvidenceVersion(raw: unknown): 1 | 2 | 3 {
-  if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3)) throw new Error("paper evidence: unsupported version; use an ares version that supports it, keeping paper/build/evidence.json unchanged");
+export function paperEvidenceVersion(raw: unknown): 1 | 2 | 3 | 4 {
+  if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3 && raw.v !== 4)) throw new Error("paper evidence: unsupported version; use an ares version that supports it, keeping paper/build/evidence.json unchanged");
   if (raw.v === 2 && (Object.keys(raw).some(key => !["v", "manuscriptSha256", "placeholders", "planSha256"].includes(key)) || typeof raw.planSha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw.planSha256))) throw new Error("paper evidence: invalid v2 plan binding or unknown field; restore the last valid paper/build/evidence.json, then run ares paper check and paper build");
   if (raw.v === 3 && (Object.keys(raw).some(key => !["v", "manuscriptSha256", "placeholders", "planSha256", "figures"].includes(key))
     || typeof raw.planSha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw.planSha256) || !validFigureEvidence(raw.figures))) {
     throw new Error("paper evidence: invalid v3 plan binding or figure evidence; restore paper/build/evidence.json, then run ares paper check and paper build");
+  }
+  if (raw.v === 4 && (Object.keys(raw).some(key => !["v", "manuscriptSha256", "placeholders", "planSha256", "figures", "claimPassages"].includes(key))
+    || typeof raw.planSha256 !== "string" || !HASH.test(raw.planSha256) || (raw.figures !== undefined && !validFigureEvidence(raw.figures)) || !validClaimPassages(raw.claimPassages))) {
+    throw new Error("paper evidence: invalid v4 plan binding, figure or claim-passage evidence; restore paper/build/evidence.json, then run ares paper check and paper build");
   }
   return raw.v;
 }
@@ -53,6 +64,7 @@ function calculatePaper(dir: string, doc: PaperDocument) {
     throw new Error(`paper build: paper check found ${blocking.length} blocking finding(s): ${reasons}; run ares paper check <dir>${doc === "slides" ? " --doc slides" : ""} --json and fix every finding before rebuilding`);
   }
   const version = report.planSha256 === undefined ? { v: 1 as const }
+    : report.claimPassages !== undefined ? { v: 4 as const, planSha256: report.planSha256, ...(report.figures === undefined ? {} : { figures: report.figures }), claimPassages: report.claimPassages }
     : report.figures === undefined ? { v: 2 as const, planSha256: report.planSha256 }
       : { v: 3 as const, planSha256: report.planSha256, figures: report.figures };
   const evidence: PaperEvidence = { ...version, manuscriptSha256: report.manuscriptSha256, placeholders: report.placeholders.map(entry => {

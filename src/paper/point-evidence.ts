@@ -1,4 +1,5 @@
-import { readCard } from "../lit/cards.ts";
+import { passageHash, readCard } from "../lit/cards.ts";
+import { isVerified, type Candidate } from "../lit/candidates.ts";
 import { ATTEMPT_BYTES, validateAttemptRecord, type Attempt } from "../exp/attempts.ts";
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
@@ -75,4 +76,25 @@ export function resolvePointEvidence(dir: string, reference: string, includeArti
     return {resolved: false, reason: "local evidence is missing, malformed or unsupported; restore its last valid card/attempt record and rerun ares paper check"};
   }
   return {resolved: false, reason: "unsupported evidence address; use only current-study card:<paper-id> or attempt:<16-hex-id>"};
+}
+
+export interface PassageResolution { resolved: boolean; reason?: string; cardId?: string; sha256?: string }
+/**
+ * A declared claim passage resolves only to a unique included, identifier-verified candidate whose study-owned card
+ * holds that passage with a hash matching its whitespace-normalized quote. This is record integrity, never entailment.
+ */
+export function resolveClaimPassage(dir: string, candidates: readonly Candidate[], citekey: string, passageId: string): PassageResolution {
+  const matches = candidates.filter(candidate => candidate.citekey === citekey);
+  if (matches.length !== 1) return {resolved: false, reason: matches.length ? "its citation key is ambiguous; restore unique bibliography keys" : "its citation key names no candidate; add and verify the reference or revise evidencePassages"};
+  const candidate = matches[0]!;
+  if (candidate.status !== "included" || !isVerified(candidate)) return {resolved: false, reason: "its reference is not included and identifier-verified; run ares lit screen and ares lit verify, or revise evidencePassages"};
+  let card: ReturnType<typeof readCard>;
+  try { card = readCard(dir, candidate.id); }
+  catch { return {resolved: false, reason: "its extraction card is unreadable or a passage hash does not match its quote; record the card again with ares lit card"}; }
+  if (!card) return {resolved: false, reason: "its reference has no extraction card; record one with passages using ares lit card"};
+  if (card.reused) return {resolved: false, reason: "its card was reused from the vault and reused cards never count as support; record a study-owned card with ares lit card"};
+  const passage = card.passages?.find(entry => entry.id === passageId);
+  if (!passage) return {resolved: false, reason: "the card has no passage with that id; add it to the card with ares lit card or revise evidencePassages"};
+  if (passageHash(passage.quote) !== passage.sha256) return {resolved: false, reason: "the recorded passage hash does not match its quote; record the card again with ares lit card"};
+  return {resolved: true, cardId: candidate.id, sha256: passage.sha256};
 }

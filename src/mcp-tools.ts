@@ -13,7 +13,8 @@ import type { RetainedRef } from "./exp/retention.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { PLAN_ID_BYTES, STEP_COMMANDS } from "./plan/definition.ts";
 import { PLAN_GATE_BYTES } from "./plan/state.ts";
-import { PAPER_PLAN_BYTES, PAPER_PLAN_SECTIONS, PAPER_PLAN_CITES, PAPER_PLAN_POINTS, PAPER_POINT_CLAIM_CHARACTERS, PAPER_POINT_EVIDENCE, PAPER_POINT_EVIDENCE_BYTES, PAPER_PLAN_DEPENDENCIES, PAPER_DEPENDENCY_WAIVER_BYTES, PAPER_DEPENDENCY_KINDS } from "./paper/plan.ts";
+import { PAPER_PLAN_BYTES, PAPER_PLAN_SECTIONS, PAPER_PLAN_CITES, PAPER_PLAN_POINTS, PAPER_POINT_CLAIM_CHARACTERS, PAPER_POINT_EVIDENCE, PAPER_POINT_EVIDENCE_BYTES, PAPER_PLAN_DEPENDENCIES, PAPER_DEPENDENCY_WAIVER_BYTES, PAPER_DEPENDENCY_KINDS, PAPER_POINT_PASSAGES } from "./paper/plan.ts";
+import { CARD_PASSAGES, PASSAGE_LOCATOR_MAX, PASSAGE_QUOTE_MAX } from "./lit/cards.ts";
 import { detectActor, type Actor } from "./study.ts";
 
 const paperDoc = { type: "string", enum: [...PAPER_DOCUMENTS] };
@@ -44,7 +45,7 @@ const PAPER_FIGURE = obj({
   evidence: {type: "array", minItems: 1, maxItems: PAPER_POINT_EVIDENCE, items: text(PAPER_POINT_EVIDENCE_BYTES)},
   waiver: text(PAPER_FIGURE_WAIVER_BYTES),
 }, ["id", "file", "kind"]);
-const PAPER_PLAN = obj({v: {type: "integer", enum: [1, 2, 3]}, sections: {type: "array", maxItems: PAPER_PLAN_SECTIONS, items: obj({
+const PAPER_PLAN = obj({v: {type: "integer", enum: [1, 2, 3, 4]}, sections: {type: "array", maxItems: PAPER_PLAN_SECTIONS, items: obj({
   id: {...text(64), pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"}, heading: text(PAPER_PLAN_BYTES),
   cites: {type: "array", maxItems: PAPER_PLAN_CITES, uniqueItems: true, items: text(PAPER_PLAN_BYTES)},
   points: {type: "array", maxItems: PAPER_PLAN_POINTS, items: obj({
@@ -53,6 +54,7 @@ const PAPER_PLAN = obj({v: {type: "integer", enum: [1, 2, 3]}, sections: {type: 
     claim: {...text(PAPER_POINT_CLAIM_CHARACTERS * 2), description: "Single-line claim, at most 500 Unicode characters; shape only, never support or prose matching"},
     requires: {type: "array", maxItems: PAPER_PLAN_CITES, uniqueItems: true, items: text(PAPER_PLAN_BYTES)},
     evidence: {type: "array", maxItems: PAPER_POINT_EVIDENCE, items: {...text(PAPER_POINT_EVIDENCE_BYTES), description: "Existing current-study card:<paper-id> or attempt:<16-hex-id>, at most 4096 UTF-8 bytes; existence only"}},
+    evidencePassages: {type: "array", maxItems: PAPER_POINT_PASSAGES, items: obj({citekey: text(PAPER_PLAN_BYTES), passageId: {...text(64), pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"}}, ["citekey", "passageId"]), description: "Plan v4: section citation key plus a passage id recorded on that reference's study-owned card; identifier and passage hash only, never entailment"},
   }, ["id", "claim", "requires"])},
 }, ["id", "heading", "cites"])}, dependencies: {type: "array", maxItems: PAPER_PLAN_DEPENDENCIES, items: PAPER_DEPENDENCY}, figures: {type: "array", maxItems: PAPER_FIGURES, items: PAPER_FIGURE}}, ["sections"]);
 const EXECUTION_REFERENCE = obj({ v: { type: "integer", enum: [1] }, tool: { type: "string", enum: ["ares"] }, projectKey: text(256), kind: { type: "string", enum: [...PROVENANCE_KINDS] }, id: text(256), revision: text(128), sha256: { type: "string", minLength: 64, maxLength: 64 } }, ["v", "tool", "projectKey", "kind", "id"]);
@@ -69,7 +71,7 @@ const REVIEW = obj({
 const SKILL_REF = {...EXECUTION_REFERENCE, type: ["string", "object"], minLength: 1, maxLength: 4096, required: ["v", "tool", "id"], properties: {...EXECUTION_REFERENCE.properties, tool: {type: "string", enum: ["ares", "amem"]}}};
 const SKILL = obj({name: text(64), summary: text(4000), steps: {...texts(64, 1000), minItems: 1}, evidence: {type: "array", minItems: 1, maxItems: 64, items: SKILL_REF}, applicability: text(2000), limitations: texts(16, 1000), counterevidence: {type: "array", maxItems: 64, items: SKILL_REF}}, ["name", "summary", "steps", "evidence"]);
 const SCOPE = obj({ question: text(2000), subquestions: texts(30, 1000), include: texts(50, 500), exclude: texts(50, 500), yearFrom: year, yearTo: year, maxCandidates: { type: "integer", minimum: 1, maximum: 5000 } }, ["question"]);
-const CARD = obj({ summary: text(4000), claims: texts(50, 1000), methods: text(4000), findings: text(4000), limitations: text(4000), relevance: text(4000), datasets: text(4000), results: text(4000), motivation: text(4000) }, ["summary"]);
+const CARD = obj({ summary: text(4000), claims: texts(50, 1000), methods: text(4000), findings: text(4000), limitations: text(4000), relevance: text(4000), datasets: text(4000), results: text(4000), motivation: text(4000), passages: {type: "array", maxItems: CARD_PASSAGES, items: obj({id: {...text(64), pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"}, locator: text(PASSAGE_LOCATOR_MAX), quote: text(PASSAGE_QUOTE_MAX * 4), sha256: {type: "string", minLength: 64, maxLength: 64}}, ["id", "quote", "sha256"]), description: "Verbatim quotes of 10..1000 characters; sha256 over the quote with whitespace runs collapsed to one space and the ends trimmed"} }, ["summary"]);
 const integer = (minimum: number, maximum: number) => ({ type: "integer", minimum, maximum });
 const WATCH = obj({ v: {}, queries: { type: "array", minItems: 1, maxItems: 20,
   items: obj({ id: text(64), query: text(4096), source: { type: "string", enum: ["openalex", "s2", "arxiv", "all"] }, yearFrom: year, limit: integer(1, 50) }, ["id", "query"]) }, rubric: text(8000) }, ["queries"]);

@@ -81,7 +81,7 @@ test("set, show, CLI and MCP share v3 storage and cited/waived/total dependency 
   expect(await server.handlers.ares_paper_plan_show!({ study: f.dir })).toEqual(shown);
   const schema = ARES_TOOLS.find(tool => tool.name === "ares_paper_plan_set")!.inputSchema;
   expect(validArguments({ study: f.dir, plan }, schema)).toBe(true);
-  expect(validArguments({ study: f.dir, plan: { ...plan, v: 4 } }, schema)).toBe(false);
+  expect(validArguments({ study: f.dir, plan: { ...plan, v: 5 } }, schema)).toBe(false);
   expect(await server.handlers.ares_paper_plan_set!({ study: f.dir, plan })).toEqual(stored);
 });
 
