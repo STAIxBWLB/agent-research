@@ -24,8 +24,9 @@ function passages(raw: unknown): CardPassage[] {
     if (typeof value.id !== "string" || value.id.length > 64 || !PASSAGE_ID.test(value.id)) throw new Error(`${what}.id: lowercase alphanumeric hyphenated slug of 1..64 characters; ${fix}`);
     if (ids.has(value.id)) throw new Error(`${what}.id: passage ids must be unique within the card; ${fix}`); ids.add(value.id);
     if (typeof value.quote !== "string" || value.quote.includes("\0")) throw new Error(`${what}.quote: text required; ${fix}`);
-    const length = Array.from(normalizePassage(value.quote)).length;
-    if (length < PASSAGE_QUOTE_MIN || length > PASSAGE_QUOTE_MAX) throw new Error(`${what}.quote: ${PASSAGE_QUOTE_MIN}..${PASSAGE_QUOTE_MAX} characters after whitespace normalization; ${fix}`);
+    // The stored quote is the raw text, so the bound applies to it; normalization only feeds the hash.
+    const length = Array.from(value.quote).length;
+    if (length < PASSAGE_QUOTE_MIN || length > PASSAGE_QUOTE_MAX || Array.from(normalizePassage(value.quote)).length < PASSAGE_QUOTE_MIN) throw new Error(`${what}.quote: ${PASSAGE_QUOTE_MIN}..${PASSAGE_QUOTE_MAX} characters, at least ${PASSAGE_QUOTE_MIN} of them after whitespace normalization; ${fix}`);
     if (typeof value.sha256 !== "string" || !HEX64.test(value.sha256)) throw new Error(`${what}.sha256: 64 lowercase hex digits required; ${fix}`);
     if (value.sha256 !== passageHash(value.quote)) throw new Error(`${what}.sha256: does not match the whitespace-normalized UTF-8 quote; recompute sha256 over the quote with whitespace runs collapsed to one space and the ends trimmed, then record the card again`);
     if (value.locator === undefined) return { id: value.id, quote: value.quote, sha256: value.sha256 };

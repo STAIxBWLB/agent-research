@@ -153,6 +153,9 @@ export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolve
     return { id: section.id, heading: section.heading, cites, ...(pointList.length ? { points: pointList } : {}) };
   });
   const dependencyList = dependencies(value.dependencies, byKey, verifiedKeys, !deferDependencyCitations);
+  // Presence of the field, even empty, decides the version check: normalization later drops an empty list.
+  const declared = value.sections.some(section => plain(section) && Array.isArray(section.points) && section.points.some(point => plain(point) && point.evidencePassages !== undefined));
+  if (declared && value.v !== undefined && value.v !== 4) invalid(`version-${value.v} plan cannot contain evidencePassages; omit v or use v: 4 for a claim-passage plan`);
   const passages = sections.some(section => section.points?.some(point => point.evidencePassages));
   if (passages && value.v !== undefined && value.v !== 4) invalid(`version-${value.v} plan cannot contain evidencePassages; omit v or use v: 4 for a claim-passage plan`);
   const plan: PaperPlan = { v: value.v === 4 || passages ? 4 : value.v === 3 || dependencyList.length || figures !== undefined ? 3 : pointIds.size ? 2 : 1, sections, ...(dependencyList.length ? { dependencies: dependencyList } : {}), ...(figures === undefined ? {} : { figures }) };

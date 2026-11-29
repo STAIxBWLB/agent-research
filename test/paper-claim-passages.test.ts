@@ -51,6 +51,9 @@ test("AC2: lit card validates passage bounds and the normalized sha256, and card
     [[{ ...passage(), sha256: "XYZ" }], "64 lowercase hex"],
     [[passage("too short")], "10..1000 characters"],
     [[passage("x".repeat(1001))], "10..1000 characters"],
+    // Whitespace padding counts: the raw stored quote is bounded, not only its normalized hash input.
+    [[passage(`${" ".repeat(600)}Synthetic padded quote.${"\n".repeat(600)}`)], "10..1000 characters"],
+    [[passage(`a${" ".repeat(20)}b`)], "10..1000 characters"],
     [[passage(), passage()], "unique within the card"],
     [Array.from({ length: 21 }, (_, i) => passage(QUOTE, `p-${i}`)), "at most 20"],
     [[{ ...passage(), id: "Upper" }], "slug"],
@@ -122,7 +125,12 @@ test("AC3: missing, uncited, hash-mismatched and reused-only passages block with
 
 test("plan v4 validation: scope, version and uniqueness refuse before mutation; v1-v3 stay readable", async () => {
   const f = await fixture(), candidates = [candidate(ID, KEY), candidate(OTHER_ID, OTHER)];
-  for (const v of [1, 2, 3]) expect(() => validatePaperPlan(plan(undefined, v), candidates)).toThrow("cannot contain");
+  for (const v of [1, 2, 3]) {
+    expect(() => validatePaperPlan(plan(undefined, v), candidates)).toThrow("cannot contain");
+    expect(() => validatePaperPlan(plan([], v), candidates)).toThrow(v === 1 ? "cannot contain writing points" : "cannot contain evidencePassages");
+  }
+  expect(validatePaperPlan(plan([]), candidates).v).toBe(2);
+  expect(validatePaperPlan(plan([], 4), candidates).v).toBe(4);
   expect(() => validatePaperPlan(plan([{ citekey: "unknown2026", passageId: "p-one" }]), candidates)).toThrow("section's citation keys");
   expect(() => validatePaperPlan(plan([{ citekey: KEY, passageId: "p-one" }, { citekey: KEY, passageId: "p-one" }]), candidates)).toThrow("unique within each point");
   expect(() => validatePaperPlan(plan([{ citekey: KEY, passageId: "Bad Id" }]), candidates)).toThrow("passageId");
