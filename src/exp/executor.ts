@@ -5,7 +5,7 @@ import { commit, openStudy, plain, readJsonFile, requireExperiment, sha256, type
 import { readProtocol, canonicalExecutorPath, validateProtocol, type Protocol } from "./protocol.ts";
 
 export interface ExecutorGpu { devices: (number | string)[]; minFreeMemoryMb: number; maxLoadRatio: number }
-export interface Executor { v: 1; kind: "local" | "ssh"; host?: string; workdir: string; retentionCapBytes?: number; maxConcurrentAttempts?: number; gpu?: ExecutorGpu }
+export interface Executor { v: 1; kind: "local" | "ssh"; host?: string; workdir: string; retentionCapBytes?: number; maxConcurrentAttempts?: number; requireAttestation?: boolean; gpu?: ExecutorGpu }
 export interface ProcessRequest {
   command: string; args: string[]; stdin?: Uint8Array | AsyncIterable<Uint8Array>;
   stdoutSink?: (chunk: Uint8Array) => void | Promise<void>; signal?: AbortSignal;
@@ -123,8 +123,8 @@ export function validateGpuDevices(raw: unknown, count: number): string[] {
 }
 export function validateExecutor(raw: unknown): Executor {
   if (!plain(raw)) throw new Error("executor: object required; pass kind and workdir to ares executor set");
-  const extra = Object.keys(raw).find(key => !["v", "kind", "host", "workdir", "gpu", "retentionCapBytes", "maxConcurrentAttempts"].includes(key));
-  if (extra !== undefined) throw new Error(`executor: unknown field ${extra}; use v, kind, host, workdir and optional gpu, retentionCapBytes or maxConcurrentAttempts`);
+  const extra = Object.keys(raw).find(key => !["v", "kind", "host", "workdir", "gpu", "retentionCapBytes", "maxConcurrentAttempts", "requireAttestation"].includes(key));
+  if (extra !== undefined) throw new Error(`executor: unknown field ${extra}; use v, kind, host, workdir and optional gpu, retentionCapBytes, maxConcurrentAttempts or requireAttestation`);
   if (raw.v !== 1 || (raw.kind !== "local" && raw.kind !== "ssh")) throw new Error("executor: invalid version or kind; set v to 1 and kind to local or ssh");
   if (raw.kind === "ssh" && (typeof raw.host !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw.host))) throw new Error("executor.host: invalid SSH alias; configure an SSH alias and pass its name only (letters, digits, dot, underscore or hyphen)");
   if (raw.kind === "local" && raw.host !== undefined) throw new Error("executor.host: local executor has no SSH host; remove host or set kind to ssh");
@@ -132,7 +132,8 @@ export function validateExecutor(raw: unknown): Executor {
   if (raw.retentionCapBytes !== undefined && (typeof raw.retentionCapBytes !== "number" || !Number.isSafeInteger(raw.retentionCapBytes) || raw.retentionCapBytes < 1 || raw.retentionCapBytes > 1024 ** 4)) throw new Error("executor.retentionCapBytes: expected 1..1099511627776 bytes");
   const cap = raw.maxConcurrentAttempts;
   if (cap !== undefined && (typeof cap !== "number" || !Number.isInteger(cap) || cap < 1 || cap > 4)) throw new Error("executor.maxConcurrentAttempts: expected an integer in 1..4; set --max-concurrent and retry");
-  return { v: 1, ...(cap === undefined ? {} : { maxConcurrentAttempts: cap }), ...(raw.retentionCapBytes !== undefined ? { retentionCapBytes: raw.retentionCapBytes as number } : {}), kind: raw.kind, ...(raw.kind === "ssh" ? { host: raw.host as string } : {}), workdir: directory(raw.workdir, "executor.workdir"), ...(raw.gpu === undefined ? {} : { gpu: validateExecutorGpu(raw.gpu) }) };
+  if (raw.requireAttestation !== undefined && typeof raw.requireAttestation !== "boolean") throw new Error("executor.requireAttestation: expected a boolean; use --require-attestation or omit it");
+  return { v: 1, ...(raw.requireAttestation === undefined ? {} : { requireAttestation: raw.requireAttestation }), ...(cap === undefined ? {} : { maxConcurrentAttempts: cap }), ...(raw.retentionCapBytes !== undefined ? { retentionCapBytes: raw.retentionCapBytes as number } : {}), kind: raw.kind, ...(raw.kind === "ssh" ? { host: raw.host as string } : {}), workdir: directory(raw.workdir, "executor.workdir"), ...(raw.gpu === undefined ? {} : { gpu: validateExecutorGpu(raw.gpu) }) };
 }
 export function readExecutor(dir: string): Executor | undefined {
   const file = join(dir, "executor.json");
