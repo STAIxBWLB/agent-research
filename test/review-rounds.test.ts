@@ -36,7 +36,7 @@ test("AC2: rounds count reports per section across evidence hashes and list over
   // Round 1 at build 1: Intro and Methods; a second finding for Intro in the same report counts once.
   await ops.reviewAdd(dir, report(dir, "a", [f("i1", { section: "Intro" }), f("i2", { section: "Intro", repair: "section" }), f("m1", { section: "Methods" })]), ctx);
   await rebuild(dir, "Synthetic draft two.\n");
-  // Round 2 at build 2 for Intro only; a report without sections adds no rounds.
+  // Round 2 at build 2 for Intro only; an unsectioned report counts in the study-level bucket.
   await ops.reviewAdd(dir, report(dir, "b", [f("i3", { section: "Intro", repair: "paragraph" })]), ctx);
   await ops.reviewAdd(dir, report(dir, "c", [f("u1")]), ctx);
   await rebuild(dir, "Synthetic draft three.\n");
@@ -48,6 +48,7 @@ test("AC2: rounds count reports per section across evidence hashes and list over
     { section: "Intro", rounds: 3, pass: false, overBudget: true },
     { section: "Methods", rounds: 1, pass: true, overBudget: false },
     { section: "Results", rounds: 1, pass: true, overBudget: false },
+    { section: null, rounds: 1, pass: true, overBudget: false },
   ]);
   expect(shown.overBudget).toEqual([{ section: "Intro", rounds: 3, advice: "replan the section or ask a person" }]);
   expect(shown.openBySection).toHaveLength(1);
@@ -79,6 +80,22 @@ test("AC3: gate readiness conditions are unchanged; over-budget is informational
   const broken = ops.reviewShow(dir);
   expect(broken.roundBudget).toBe(3); expect(broken.info.map(i => i.code)).toContain("review-rounds-settings");
   expect(broken.unmet.some(u => u.code.startsWith("review-rounds"))).toBe(false);
+});
+
+test("#215: eight reports count once each in the unsectioned bucket with budget three", async () => {
+  const dir = await setup();
+  for (let round = 1; round <= 8; round++) {
+    if (round > 1) await rebuild(dir, `Synthetic draft ${round}.\n`);
+    await ops.reviewAdd(dir, report(dir, "a", [f("first"), f("second", { repair: "paragraph" })]), ctx);
+  }
+  await ops.reviewAdd(dir, report(dir, "b", []), ctx);
+  const shown = ops.reviewShow(dir);
+  expect(shown.roundBudget).toBe(3);
+  expect(shown.sections).toEqual([{ section: null, rounds: 8, pass: false, overBudget: true }]);
+  expect(shown.overBudget).toEqual([{ section: null, rounds: 8, advice: "review the study or ask a person" }]);
+  expect(shown.openBySection).toMatchObject([{ section: null, rounds: 8, byRepair: { edit: [{ findingId: "first" }], paragraph: [{ findingId: "second" }], section: [] } }]);
+  expect(shown.info).toContainEqual({ code: "review-rounds", message: "findings without a section used 8 review rounds, over the budget of 3; review the study or ask a person" });
+  expect(shown.unmet.filter(item => !item.code.startsWith("accept"))).toEqual([]);
 });
 
 test("AC4: the export bundle carries section rounds, pass and repair histogram without finding or section text", async () => {
