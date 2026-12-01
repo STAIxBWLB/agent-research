@@ -274,9 +274,8 @@ async function withAttemptLock<T>(dir: string, parallel: boolean | (() => boolea
 }
 class AttemptControlBusyError extends Error {}
 class StartReceiptPending extends Error {}
-function startReceiptError(reserved: boolean, cause: unknown): StartReceiptPending {
-  const message = reserved ? "attempt: container is running or finished but its start receipt could not be saved; run ares attempt reconcile <dir> after the launch claim expires"
-    : cause instanceof Error ? cause.message : String(cause);
+function startReceiptError(cause: unknown): StartReceiptPending {
+  const message = "attempt: container is running or finished but its start receipt could not be saved; run ares attempt reconcile <dir> after the launch claim expires";
   return new StartReceiptPending(message, { cause });
 }
 /** Serialize short control commands without changing records or ledger on read-only observations. */
@@ -628,7 +627,7 @@ async function launch(dir: string, attempt: Attempt, user: string, ctx: AttemptC
     verified = true;
     return await recordVerifiedStage(dir, attempt, state, ctx, "attempt.stage.started");
   } catch (error) {
-    if (verified) throw startReceiptError(reserved, error);
+    if (verified) throw startReceiptError(error);
     const cause: StartCause = error instanceof StartFailure ? error.cause : "other";
     if (!startedId) {
       try {
@@ -640,7 +639,7 @@ async function launch(dir: string, attempt: Attempt, user: string, ctx: AttemptC
           return await recordVerifiedStage(dir, attempt, state, ctx, "attempt.stage.recovered");
         }
       } catch (receiptError) {
-        if (verified) throw startReceiptError(reserved, receiptError);
+        if (verified) throw startReceiptError(receiptError);
         try { return await update(dir, attempt.id, ctx, current => { delete current.launching; current.reason = "executor-start-uncertain"; current.error = hostError(current, "container start confirmation").message; return "attempt.executor-error"; }); }
         catch (error) {
           if (reserved) throw new StartReceiptPending("attempt: container start could not be confirmed or recorded; run ares attempt reconcile after the launch claim expires");
@@ -823,7 +822,7 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
         return launch(dir, current, checked.user, ctx, protocol);
       });
     } catch (error) {
-      if (error instanceof StartReceiptPending) throw parallel ? error : error.cause;
+      if (error instanceof StartReceiptPending) throw error;
       if (parallel && error instanceof AttemptControlBusyError && preparationStep === "controller lock") {
         attempt = await update(dir, attempt.id, ctx, current => {
           if (current.status !== "running" || current.launching?.token !== claim) return undefined;

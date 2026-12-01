@@ -50,7 +50,9 @@ test("wall and GPU holds reject excess requests and settle after cancellation", 
     await expect(runAttempt(dir, { ...request, seed: 2 }, fake.ctx)).rejects.toThrow(dimension);
     expect(listAttempts(dir).attempts).toHaveLength(1);
     fake.clock.value += 10_000;
-    expect((await cancelAttempt(dir, first.id, undefined, fake.ctx)).status).toBe("cancelled");
+    const cancelled = await cancelAttempt(dir, first.id, undefined, fake.ctx);
+    expect(cancelled.status).toBe("cancelled");
+    expect(budgetUsage([cancelled])).toEqual({ attempts: 1, wallHours: 10 / 3600, gpuHours: p.limits.gpus * 10 / 3600 });
     expect((await runAttempt(dir, { ...request, seed: 2 }, fake.ctx)).status).toBe("running");
     expect(listAttempts(dir).attempts).toHaveLength(2);
   }
@@ -206,21 +208,28 @@ test("CLI and MCP store the same max-concurrent, and the plan cap isolates malfo
   }
 });
 
-test("default cap retains a verified running container when the start receipt is contended", async () => {
-  for (const recoverStart of [false, true]) {
+test("default cap retains a verified running container when the start receipt is fenced out", async () => {
+  for (const rejection of ["study-lock", "recovered-study-lock", "control-token"] as const) {
+    const recoverStart = rejection === "recovered-study-lock";
     const { dir, fake } = await setup();
     if (recoverStart) fake.loseStartResponse();
     const held = deferred();
     let lock: Promise<void> | undefined;
+    const controlPath = join(dir, ".ares.control.lock");
     const ctx = { ...fake.ctx, runner: async (req: Parameters<NonNullable<typeof fake.ctx.runner>>[0]) => {
       const result = await fake.ctx.runner!(req);
       const trigger = recoverStart ? req.command === "sh" && req.args.join(" ").includes("docker kill")
         : req.command === "docker" && req.args[0] === "inspect";
-      if (!lock && trigger) lock = withLock(dir, () => held.promise);
+      if (trigger && rejection === "control-token") writeFileSync(controlPath, "replacement-token");
+      else if (!lock && trigger) lock = withLock(dir, () => held.promise);
       return result;
     } };
-    try { await expect(runAttempt(dir, request, ctx)).rejects.toThrow("study is locked"); }
-    finally { held.resolve(); await lock; }
+    try { await expect(runAttempt(dir, request, ctx)).rejects.toThrow("run ares attempt reconcile <dir> after the launch claim expires"); }
+    finally {
+      held.resolve();
+      await lock;
+      if (rejection === "control-token") unlinkSync(controlPath);
+    }
     const [attempt] = listAttempts(dir).attempts;
     expect(attempt).toMatchObject({ status: "running" });
     expect([...fake.containers.values()].map(container => container.running)).toEqual([true]);
