@@ -84,7 +84,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "lit card list", summary: "List extraction cards", example: "study", usage: "lit card list <dir> [--json]", mutates: false, options: json },
   { name: "lit verify", summary: "Verify candidate identifiers and metadata", example: "study", usage: "lit verify <dir> [<id>...] [--json]", mutates: "network", options: json },
   { name: "lit bib", summary: "Build the verified study bibliography", example: "study", usage: "lit bib <dir> [--json]", mutates: true, options: json },
-  { name: "review add", summary: "Record a review for the current paper build", example: "study --file review.json", usage: "review add <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
+  { name: "review add", summary: "Record a review for the current paper build", example: "study --file review.json", usage: "review add <dir> [ --file PATH|- | --from arev RECEIPT [--sidecar PATH] [--checklist PATH] ] [--json]", mutates: true, options: { "--file": "value", "--from": "value", "--sidecar": "value", "--checklist": "value", ...json } },
   { name: "review resolve", summary: "Record a resolution for a review finding", example: "study review-one/finding-one --reason revised", usage: "review resolve <dir> <review-id>/<finding-id> --reason TEXT [--json]", mutates: true, options: { "--reason": "value", ...json } },
   { name: "review show", summary: "Show paper reviews and open findings", example: "study", usage: "review show <dir> [--json]", mutates: false, options: json },
   { name: "review checklist", summary: "Show the paper review checklist", usage: "review checklist [--json]", mutates: false, options: json },

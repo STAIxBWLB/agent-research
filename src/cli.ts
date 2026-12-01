@@ -442,9 +442,15 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit verify": if (!positional.length) throw new UsageError(`usage: ares ${spec.usage}`); result = await ops.verify(positional[0]!, positional.slice(1), ctx); break;
     case "lit bib": count(spec, positional, 1); result = await ops.bib(positional[0]!, ctx); break;
     case "review add": {
-      count(spec, positional, 1); const file = str("--file");
-      if (file === undefined) throw new UsageError("review add: --file is required; pass --file PATH|- with a current-build report");
-      result = await ops.reviewAdd(positional[0]!, await readInput(file, io), ctx); break;
+      const file = str("--file"), from = str("--from"), sidecar = str("--sidecar"), checklist = str("--checklist");
+      if (from === "arev" && file === undefined && positional.length === 2) {
+        result = await ops.reviewAddFromArev(positional[0]!, positional[1]!, { ...(sidecar === undefined ? {} : { sidecar }), ...(checklist === undefined ? {} : { checklist }) }, ctx);
+      } else if (file !== undefined && from === undefined && sidecar === undefined && checklist === undefined && positional.length === 1) {
+        result = await ops.reviewAdd(positional[0]!, await readInput(file, io), ctx);
+      } else {
+        throw new UsageError(`review add: choose either --file or --from arev; use ares ${spec.usage}`);
+      }
+      break;
     }
     case "review resolve": {
       count(spec, positional, 2); const reason = str("--reason");
