@@ -129,7 +129,8 @@ function acquireSetupLock(file: string): () => void {
 function refuseAction(action: SetupAction, error: unknown): void {
   action.change = "refused";
   action.reason = error instanceof EntryRefusal
-    ? `setup: ${error.reason}; correct the config or restore its setup receipt, then rerun ares setup`
+    ? error.code === "suite-managed" ? `setup: ${error.reason}`
+      : `setup: ${error.reason}; correct the config or restore its setup receipt, then rerun ares setup`
     : failureReason(error);
   if (error instanceof EntryRefusal) action.code = error.code;
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin `@staix/agent-hosts` to 0.5.0. Setup preserves entries owned by asuite and applies Kimi Code's literal `KIMI_CODE_HOME` path rules.
+
 - Opt into bounded parallel experiment attempts (#204 T1) with `executor set --max-concurrent 2..4` or MCP `maxConcurrentAttempts`. Admission holds worst-case wall and GPU budgets, settles on terminal reconciliation and assigns disjoint GPU UUIDs per study. A stage without a confirmed exit settles through loss or cancellation observation, capped by the reservation. The default cap stays one. At either cap, a failed verified-start receipt leaves the container running and reports how to reconcile it after the launch claim expires. Version 0.6.0 can read study status and use attempt list and show for records carrying maxConcurrentAttempts. While `executor.json` carries the field, 0.6.0 refuses `attempt run`, `attempt reconcile` (even with no running attempts), `executor check`, `executor inputs hash` and `retention inspect/prune`. Its `lineage show` reports the executor as unavailable (malformed). Independently, a frozen executor carrying the field makes 0.6.0 refuse `attempt logs` for any such record and `attempt reconcile` or `attempt cancel` when they process such an active record. Removing the field from `executor.json` allows 0.6.0 to read that configuration again. Reconcile or cancel active parallel attempts using ares with parallel support before downgrading.
 - Updated `@staix/mcp-stdio` to 0.5.0. Unknown-argument diagnostics now list the fields accepted at that object level or say `no arguments accepted` when the schema declares none.
 - Updated `@staix/cli-output` to 0.1.4 and replayed its opt-in wrapping and table fixtures. Default CLI rendering stays the same.
