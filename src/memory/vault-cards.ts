@@ -76,13 +76,18 @@ export function createVaultClient(vault: string, cwd: string, runner: ProcessRun
         const head = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(shown.json.content)?.[1];
         // A frontmatter block that does not close within the read bound is refused, never read as "no identifier".
         if (head === undefined) fail(`note ${path} has no complete frontmatter within 64 KiB`);
-        // Only a plain or quoted single-line scalar is read; any other YAML form of these keys refuses rather than reads as absent.
+        // A key is read only as one top-level line, bare or quoted as vmem itself writes it ("doi": "10.1/x"), with a plain,
+        // single- or double-quoted single-line value. Any other line naming the key (block scalar, anchor, comment, flow or
+        // explicit key, repeat) refuses rather than reads as absent.
         const scalar = (key: string) => {
-          const lines = head.split("\n").filter(line => new RegExp(`^${key}\\s*:`).test(line));
-          if (!lines.length) return undefined;
-          const value = lines.length === 1 ? /^[a-z_]+\s*:\s*(?:"([^"\s]+)"|'([^'\s]+)'|([A-Za-z0-9]\S*))\s*$/.exec(lines[0]!) : null;
-          if (!value) throw new Error(`vault-mem reference note ${path} has a ${key} value ares cannot read; write it once as a plain single-line value (${key}: <value>), then preview again`);
-          return value[1] ?? value[2] ?? value[3];
+          const mentions = head.split("\n").filter(line => new RegExp(`(?:^|[\\s{,?"'])${key}["']?\\s*(?::|$)`).test(line));
+          if (!mentions.length) return undefined;
+          const cannot = () => { throw new Error(`vault-mem reference note ${path} has a ${key} value ares cannot read; write it once as a single-line value (${key}: <value>), then preview again`); };
+          const line = mentions.length === 1 ? new RegExp(`^(?:${key}|"${key}"|'${key}')\\s*:\\s*(?:("(?:[^"\\\\]|\\\\.)+")|'((?:[^']|'')+)'|([A-Za-z0-9][^\\s#]*))\\s*$`).exec(mentions[0]!) : null;
+          if (!line) return cannot();
+          let value = line[3] ?? line[2]?.replaceAll("''", "'");
+          if (line[1]) { try { value = JSON.parse(line[1]) as string; } catch { return cannot(); } }
+          return value && !/\s/.test(value) ? value : cannot();
         };
         const doi = scalar("doi")?.toLowerCase(), arxivId = scalar("arxiv_id")?.replace(/v\d+$/, "");
         const arxivDoi = doi && /^10\.48550\/arxiv\.(.+)$/.exec(doi)?.[1], citekey = scalar("citekey");
@@ -372,8 +377,10 @@ export async function exportRefs(dirArg: string, vault: string, values: string[]
     prepareCommit(dir, [], [...approval, receiptOf(rows.map(widestRefEntry))]);
     const written: { id: string; action: RefAction; note: string; sha256: string; card?: boolean; cardHashUnknown?: boolean }[] = [], unlogged: string[] = [];
     let ok = false;
-    // vmem addresses the vault by id, so a re-registration during the confirm would move later writes; each write re-checks it.
-    const sameVault = async () => { if (client.root && await client.root() !== registered) throw new Error(`lit export-refs: vault ${vault} was registered to another directory during the export; check vmem vaults list, then preview again`); };
+    // vmem addresses the vault by id only, so each write re-checks the registered directory before and after it. A write that
+    // lands while the vault is re-registered is detected after it, receipted and reported, never silently continued.
+    // ponytail: check-write-check narrows but cannot close the race; closing it needs a vault-mem write option that pins the root.
+    const sameVault = async () => { if (client.root && await client.root() !== registered) throw new Error(`lit export-refs: vault ${vault} was registered to another directory during the export, so the last receipted write may be in either directory; check vmem vaults list and both directories, then preview again`); };
     try {
       for (const row of rows) {
         if (row.action === "none") continue;
@@ -387,6 +394,7 @@ export async function exportRefs(dirArg: string, vault: string, values: string[]
           if (made.logFailed) unlogged.push(note);
           // A confirmed create is receipted at once, so a later append failure still leaves its record.
           written.push({ id: row.id, action: "create", note, sha256: hash });
+          await sameVault();
         }
         if (row.card) {
           const read = await client.readCard(note);
@@ -398,6 +406,7 @@ export async function exportRefs(dirArg: string, vault: string, values: string[]
           const record = { sha256: reported ?? read.hash, card: true, ...(reported ? {} : { cardHashUnknown: true }) };
           if (entry) Object.assign(entry, record);
           else written.push({ id: row.id, action: row.action, note, ...record });
+          await sameVault();
         }
       }
       ok = true;

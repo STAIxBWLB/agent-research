@@ -321,11 +321,12 @@ test("paired review: provenance is a vmem-valid source string, a full search pag
 test("codex review: unreadable YAML forms of doi, arxiv_id or citekey refuse; a re-registration during confirm stops before the write; the manifest lists lit.refs.exported", async () => {
   const s = await study();
   expect(ops.manifest().ledgerEvents).toContain("lit.refs.exported");
-  for (const head of ["doi: >-\n  10.9999/other", "doi: 10.9999/other # comment", "doi: &a 10.9999/other", "doi: 10.1/a\ndoi: 10.9999/other"]) {
+  for (const head of ["doi: >-\n  10.9999/other", "doi: 10.9999/other # comment", "doi: &a 10.9999/other", "doi: 10.1/a\ndoi: 10.9999/other", "\"doi\": \"10.1/a\"\ndoi: 10.9999/other", "? doi\n: 10.9999/other", "\"doi\": \"10.9999\\x2fother\"", "doi: \"two words\""]) {
     const vault = fakeVault({ "odd.md": `---\ntype: reference\n${head}\ncitekey: verified2026\n---\n\n# Odd\n` });
-    await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...s.ctx, runner: vault.runner })).rejects.toThrow(/odd\.md has a doi value ares cannot read; write it once as a plain single-line value/);
+    await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...s.ctx, runner: vault.runner })).rejects.toThrow(/odd\.md has a doi value ares cannot read; write it once as a single-line value/);
   }
-  for (const head of ["doi: '10.1234/synthetic.export'", "doi: \"10.1234/synthetic.export\"", "doi:   10.1234/synthetic.export   "]) {
+  // vmem itself writes JSON-quoted keys and values ("doi": "10.1/x"); those and the other quoted forms match.
+  for (const head of ["doi: '10.1234/synthetic.export'", "doi: \"10.1234/synthetic.export\"", "doi:   10.1234/synthetic.export   ", "\"doi\": \"10.1234/synthetic.export\"", "'doi': 10.1234/synthetic.export", "\"doi\": \"10.1234\\/synthetic.export\""]) {
     const vault = fakeVault({ "quoted.md": `---\ntype: reference\n${head}\n---\n\n# Quoted 10.1234/synthetic.export\n` });
     const plan = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...s.ctx, runner: vault.runner }) as { notes: { note: string; action: string }[] };
     expect(plan.notes).toMatchObject([{ note: "quoted.md", action: "none" }]);
@@ -336,4 +337,15 @@ test("codex review: unreadable YAML forms of doi, arxiv_id or citekey refuse; a 
   const moving: ProcessRunner = async request => { if (request.args[0] === "vaults" && ++lists === 2) registry.root = "/synthetic/other"; return vault.runner(request); };
   await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: preview.fingerprint }, { ...ctx, runner: moving })).rejects.toThrow(/registered to another directory during the export/);
   expect(vault.calls.some(c => c[0] === "new")).toBe(false);
+});
+
+test("codex review: a re-registration detected right after a write keeps that write's receipt, records no approval and names both directories", async () => {
+  const s = await study(), registry = { root: "/synthetic/vault" }, vault = fakeVault({}, registry), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  const approvals = () => readLedger(s.dir).filter(e => e.type === "gate.approve" && e.data.gate === "screen").length, before = approvals();
+  // Calls: plan, pre-create, post-create. The vault moves while the create runs.
+  const moving: ProcessRunner = async request => { const result = await vault.runner(request); if (request.args[0] === "new") registry.root = "/synthetic/other"; return result; };
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: preview.fingerprint }, { ...ctx, runner: moving })).rejects.toThrow(/registered to another directory during the export, so the last receipted write may be in either directory; check vmem vaults list and both directories/);
+  expect(readLedger(s.dir).at(-1)).toMatchObject({ type: "lit.refs.exported", data: { notes: [{ id: VERIFIED, action: "create" }] } });
+  expect(approvals()).toBe(before);
 });
