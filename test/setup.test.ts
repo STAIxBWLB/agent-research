@@ -93,7 +93,7 @@ test("suite-managed entries refuse preview and apply with asuite recovery guidan
   expect(fs.readFileSync(receipt.receipt)).toEqual(receiptBefore);
 });
 
-test.each(["suite-managed", "relative-override", "invalid-receipt"] as const)("undo reports %s and preserves the config and both receipts", code => {
+test.each(["suite-managed", "relative-override", "invalid-receipt"] as const)("setup reports %s and preserves the config and both receipts", code => {
   const f = fixture();
   expect(runSetup("claude", "undo", f.options)).toMatchObject({ applied: false, actions: [{ change: "none" }] });
   const caller = runSetup("claude", "apply", f.options).actions[0]!;
@@ -108,14 +108,19 @@ test.each(["suite-managed", "relative-override", "invalid-receipt"] as const)("u
   const files = [caller.file, caller.receipt, suite.receipt];
   const before = files.map(file => fs.readFileSync(file));
   const options = code === "relative-override" ? { ...f.options, env: { ...f.env, AGENT_SUITE_HOME: "relative" } } : f.options;
-  const undone = runSetup("claude", "undo", options);
   const reason = { "suite-managed": "run asuite sync", "relative-override": "supply an absolute directory", "invalid-receipt": "repair or restore the suite receipt" }[code];
-  expect(undone.applied).toBe(false);
-  const action = undone.actions[0]!;
-  expect(action.change).toBe("refused");
-  expect(action.code).toBe(code);
-  expect(action.reason ?? "").toContain(reason);
-  expect(action.reason ?? "").not.toContain("restore its setup receipt");
+  const modes = code === "suite-managed" ? ["undo"] as const : ["dry-run", "apply", "undo"] as const;
+  for (const mode of modes) {
+    const report = runSetup("claude", mode, options);
+    expect(report.applied).toBe(false);
+    const action = report.actions[0]!;
+    expect(action.change).toBe("refused");
+    expect(action.code).toBe(code);
+    expect(action.reason ?? "").toContain(reason);
+    expect(action.reason ?? "").not.toContain("restore its setup receipt");
+    expect(files.map(file => fs.readFileSync(file))).toEqual(before);
+    if (code === "invalid-receipt") expect(fs.readlinkSync(suite.receipt)).toBe(target);
+  }
   const noReceipt = runSetup("claude", "undo", { ...options, env: {
     ...options.env,
     AGENTHUB_HOME: join(f.home, "fresh-family"),
