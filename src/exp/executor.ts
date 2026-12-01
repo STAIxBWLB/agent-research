@@ -1,3 +1,4 @@
+import { inputsForRun } from "./protocol.ts";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -367,9 +368,9 @@ export async function hashExecutorInputBlobs(executorArg: Executor, path: string
   if (!plain(raw) || Object.keys(raw).some(key => !["files", "bytes", "blobs"].includes(key)) || !Number.isSafeInteger(raw.files) || Number(raw.files)<0 || Number(raw.files)>maxFiles || !Number.isSafeInteger(raw.bytes) || Number(raw.bytes)<0 || !Array.isArray(raw.blobs) || raw.blobs.length>maxFiles || raw.blobs.some(blob => typeof blob !== "string" || !/^[a-f0-9]{40}$/.test(blob))) throw refuse();
   return {files: raw.files as number, bytes: raw.bytes as number, blobs: raw.blobs as string[]};
 }
-/** Verify every declared input without persisting its host locator or manifest rows. */
-export async function verifyExecutorInputs(executor: Executor, protocol: Protocol, runner: ProcessRunner = spawnRunner): Promise<Record<string, string>> {
-  const inputs = validateProtocol(protocol).inputs ?? {}, verified: [string, string][] = [];
+/** Verify the inputs visible to this run without persisting its host locator or manifest rows. */
+export async function verifyExecutorInputs(executor: Executor, protocol: Protocol, runner: ProcessRunner = spawnRunner, run?: string): Promise<Record<string, string>> {
+  const inputs = inputsForRun(validateProtocol(protocol), run), verified: [string, string][] = [];
   for (const [name, input] of Object.entries(inputs)) {
     let manifest: InputManifest;
     try { manifest = await hashExecutorInput(executor, input.path!, runner); }
@@ -386,8 +387,8 @@ async function step(executor: Executor, name: string, command: string, args: str
     return result;
   } catch { throw failed(executor, name); }
 }
-export interface ExecutorCheck { inputRuntime?: "python3"; executor: Executor; serverVersion: string; user: string; images: { image: string; available: true }[]; pull: "missing" }
-export async function checkExecutor(dir: string, runner: ProcessRunner = spawnRunner): Promise<ExecutorCheck> {
+export interface ExecutorCheck { finalInputs?: { name: string; state: "declared" | "verified" }[]; inputRuntime?: "python3"; executor: Executor; serverVersion: string; user: string; images: { image: string; available: true }[]; pull: "missing" }
+export async function checkExecutor(dir: string, runner: ProcessRunner = spawnRunner, run?: "final"): Promise<ExecutorCheck> {
   requireExperiment(openStudy(dir).study);
   const executor = readExecutor(dir), protocol = readProtocol(dir);
   if (!executor) throw new Error("executor: not configured; run ares executor set <dir> --kind local|ssh [--host ALIAS] --workdir PATH");
@@ -397,7 +398,11 @@ export async function checkExecutor(dir: string, runner: ProcessRunner = spawnRu
     for (let index = 1; index < protocol.candidate.stages.length; index++) await checkExecutorInputs(executor, executionView(protocol, index), runner);
     return checkExecutorInputs(executor, executionView(protocol), runner);
   }
-  return checkExecutorInputs(executor, protocol, runner);
+  const checked = await checkExecutorInputs(executor, protocol, runner);
+  const entries = Object.entries(protocol.inputs ?? {}).filter(([, input]) => input.final === true);
+  if (!entries.length) return checked;
+  if (run === "final") await verifyExecutorInputs(executor, { ...protocol, inputs: Object.fromEntries(entries) }, runner, run);
+  return { ...checked, finalInputs: entries.map(([name]) => ({ name, state: run === "final" ? "verified" : "declared" })) };
 }
 async function dockerVersion(executor: Executor, runner: ProcessRunner): Promise<string> {
   const version = (await step(executor, "Docker server version", "docker", ["version", "--format", "{{.Server.Version}}"], runner)).stdout.trim();
@@ -416,7 +421,7 @@ export interface ExecutorCheckRow { name: string; state: "ok" | "failed" | "skip
 export interface ExecutorCheckReport { checks: ExecutorCheckRow[] }
 const PYTHON_RUNTIME = ["-I", "-S", "-c", "import sys; assert sys.version_info.major == 3"];
 
-export async function checkExecutorReport(dir: string, runner: ProcessRunner = spawnRunner): Promise<ExecutorCheckReport> {
+export async function checkExecutorReport(dir: string, runner: ProcessRunner = spawnRunner, run?: "final"): Promise<ExecutorCheckReport> {
   const checks: ExecutorCheckRow[] = [];
   const check = async (name: string, operation: () => unknown | Promise<unknown>, prerequisite?: string): Promise<boolean> => {
     if (prerequisite) { checks.push({ name, state: "skipped", detail: prerequisite }); return false; }
@@ -462,6 +467,13 @@ export async function checkExecutorReport(dir: string, runner: ProcessRunner = s
       await check(`Image ${image}`, () => ensureImage(executor!, image, runner), docker ? undefined : "Docker unavailable");
     }
   }
+  if (protocol?.v === 1) for (const [name, input] of Object.entries(protocol.inputs ?? {})) {
+    if (!input.final) continue;
+    await check(`Final input ${name}`, async () => {
+      await verifyExecutorInputs(executor!, { ...protocol, inputs: { [name]: input } }, runner, "final");
+      return "Manifest verified";
+    }, run === "final" ? unavailable : "Declared for final; use ares executor check <dir> --run final to verify");
+  }
   return { checks };
 }
 
@@ -486,7 +498,7 @@ export function executionPathsOverlap(left: string, right: string): boolean {
 }
 export type Stage = "candidate" | "evaluator";
 export interface ContainerPaths { snapshot: string; output: string; evaluator: string; result: string }
-export interface ContainerOptions { protocol: Protocol; stage: Stage; studyId: string; attemptId: string; user: string; paths: ContainerPaths; seed?: number; gpuDevices?: string[]; name?: string; pipeline?: { name: string; inputRoot: string; seed: boolean } }
+export interface ContainerOptions { protocol: Protocol; run?: string; stage: Stage; studyId: string; attemptId: string; user: string; paths: ContainerPaths; seed?: number; gpuDevices?: string[]; name?: string; pipeline?: { name: string; inputRoot: string; seed: boolean } }
 export function containerName(studyId: string, attemptId: string, stage: Stage): string {
   if (!/^[a-f0-9]{16}$/.test(attemptId) || !["candidate", "evaluator"].includes(stage)) throw new Error("container identity: invalid attempt or stage; use a 16-hex attempt id and candidate or evaluator stage");
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(studyId)) throw new Error("container identity: invalid study id; use the id from study.json");
@@ -513,7 +525,7 @@ export function validateContainerInputSources(protocol: Protocol, pathsArg: Cont
   for (const input of inputs) if (sources.some(source => executionPathsOverlap(source, input.path!))) throw new InputConfigurationError("container inputs: source overlaps the attempt workspace; stage inputs in a separate executor directory before retrying");
   for (let a = 0; a < inputs.length; a++) for (let b = a + 1; b < inputs.length; b++) {
     const x = inputs[a]!, y = inputs[b]!;
-    if (executionPathsOverlap(x.path!, y.path!) && (!!x.mount.candidate !== !!y.mount.candidate || !!x.mount.evaluator !== !!y.mount.evaluator)) throw new InputConfigurationError("container inputs: overlapping sources expose a stage-private input; stage private inputs in separate directories before retrying");
+    if (executionPathsOverlap(x.path!, y.path!) && (x.final !== y.final || !!x.mount.candidate !== !!y.mount.candidate || !!x.mount.evaluator !== !!y.mount.evaluator)) throw new InputConfigurationError("container inputs: overlapping sources expose a stage-private input; stage private inputs in separate directories before retrying");
   }
 }
 /** Mounts are fixed by stage, never supplied as free-form Docker options. */
@@ -531,7 +543,7 @@ export function buildContainerArgs(options: ContainerOptions): string[] {
     if (!x || !y || x === y || x.startsWith(y === "/" ? y : `${y}/`) || y.startsWith(x === "/" ? x : `${x}/`)) throw new Error("container mounts: overlapping sources; use separate snapshot, output, evaluator and result directories");
   }
   validateContainerInputSources(p, paths);
-  const inputs = Object.values(p.inputs ?? {});
+  const inputs = Object.values(inputsForRun(p, options.run));
   const argv = ["run", "--detach", "--pull", "missing", "--name", name, "--label", `ares.study=${options.studyId}`, "--label", `ares.attempt=${options.attemptId}`, "--label", `ares.stage=${options.stage}`,
     "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", options.user,
     "--cpus", String(p.limits.cpus), "--memory", `${p.limits.memoryMb}m`, "--pids-limit", String(p.limits.pidsLimit)];

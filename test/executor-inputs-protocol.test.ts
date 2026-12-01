@@ -30,6 +30,7 @@ test("malformed input descriptors refuse before changing protocol or ledger", as
   const invalid = [null, [], { Bad: input() }, { ["x".repeat(33)]: input() }, Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`x${i}`, input()])),
     ...["relative", 5, null].map(path => ({ base: { ...input(), path } })),
     ...["A".repeat(64), "a".repeat(63), null].map(sha256 => ({ base: { ...input(), sha256 } })),
+    ...[false, "true", null, 1].map(final => ({ base: { ...input(), final } })),
     { base: { ...input(), extra: true } }, { base: { ...input(), mount: {} } }, { base: { ...input(), mount: { other: "/in/base" } } },
     ...["/out", "/in", "/in/../private", "/in//base", "/in/base/", "/in/./base"].map(target => ({ base: { ...input(), mount: { candidate: target } } })),
     { a: input(), b: { ...input(), mount: { candidate: "/in/base/child" } } }];
@@ -65,6 +66,15 @@ test("executor inputs verify hashes before effects and mount only the declared s
   expect(() => buildContainerArgs({ ...options, stage: "candidate", protocol: { ...p, inputs: { input: { ...input(), path: paths.output } } } })).toThrow("overlaps");
 });
 
+test("a regular input cannot expose an overlapping final-only source", async () => {
+  const { buildContainerArgs } = await import("../src/exp/executor.ts");
+  const p = validateProtocol({ ...protocol(), inputs: { public: input(),
+    heldout: { ...input(), path: "/synthetic/weights/private", final: true, mount: { candidate: "/in/private" } },
+  } });
+  const paths = { snapshot: "/synthetic/work/snapshot", output: "/synthetic/work/output", evaluator: "/synthetic/work/evaluator", result: "/synthetic/work/result" };
+  expect(() => buildContainerArgs({ protocol: p, studyId: "synthetic", attemptId: "a".repeat(16), user: "1000:1000", paths, stage: "candidate" })).toThrow("overlapping sources");
+});
+
 test("design approval becomes stale when an input hash or stage mount changes", async () => {
   const dir = tempDir(), ctx = { actor: { kind: "person" as const }, http: fakeHttp([]).http };
   ops.init(dir, { question: "Synthetic input seal", mode: "experiment", autonomy: "gates" }, ctx);
@@ -80,6 +90,14 @@ test("design approval becomes stale when an input hash or stage mount changes", 
   expect(designBinding(dir)).toBe(sealed);
   expect(protocolHash(readDesign(dir)!.protocol)).toBe(initialHash);
   expect(ops.gateList(dir).find(gate => gate.gate === "design")?.state).toBe("approved");
+  const flagged = { ...p, inputs: { base: { ...input(), final: true } } };
+  await withLock(dir, () => setProtocol(dir, flagged, ctx.actor));
+  expect(designBinding(dir)).not.toBe(sealed);
+  expect(protocolHash(readDesign(dir)!.protocol)).not.toBe(initialHash);
+  expect(frozenProtocol(validateProtocol(flagged)).inputs?.base).toMatchObject({ final: true });
+  expect(ops.gateList(dir).find(gate => gate.gate === "design")?.state).toBe("pending");
+  await withLock(dir, () => setProtocol(dir, { ...p, inputs: { base: { ...input(), path: "/synthetic/relocated-weights" } } }, ctx.actor));
+  expect(designBinding(dir)).toBe(sealed);
   const relocated = readTextBounded(join(dir, "design", "protocol.json"), PROTOCOL_BYTES);
   expect(relocated).not.toBe(before);
   const receipt = readLedger(dir).findLast(event => event.type === "protocol.set")!;

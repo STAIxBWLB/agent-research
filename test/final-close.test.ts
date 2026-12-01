@@ -2,27 +2,29 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import * as ops from "../src/commands.ts";
-import { readProtocol, protocolHash, designBinding } from "../src/exp/protocol.ts";
+import { readProtocol, protocolHash, designBinding, frozenProtocol, inputsForRun, type Protocol } from "../src/exp/protocol.ts";
 import { finalGateBinding, requireFinalInputs, finalResultPath } from "../src/exp/final.ts";
 import { investigateResultPath } from "../src/exp/investigate.ts";
 import { ablateResultPath } from "../src/exp/ablate.ts";
-import { runAttempt, type AttemptStatus } from "../src/exp/attempts.ts";
+import { runAttempt, reconcileAttempts, type AttemptStatus } from "../src/exp/attempts.ts";
 import { appendEvent, openStudy, readLedger } from "../src/study.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
+import { runtime, running, request } from "./attempt-fixtures.ts";
 import { fakeHttp, tempDir } from "./helpers.ts";
 const actor = { kind: "person" as const }, ctx = { actor, http: fakeHttp([]).http }, BASE = "a".repeat(40), WIN = "b".repeat(40), ABL = "c".repeat(40);
 let serial = 0;
 function attempt(dir: string, frozen: string, seed: number, value: number, options: {run?:string;status?:AttemptStatus;binding?:string;retryOf?:string;seal?:string} = {}) {
   const id = (++serial).toString(16).padStart(16, "0"), protocol = readProtocol(dir)!, run = options.run ?? "final", folder = join(dir, "runs", run, "attempts"); mkdirSync(folder, { recursive: true });
+  const inputs = protocol.v === 1 && protocol.inputs !== undefined ? Object.fromEntries(Object.entries(inputsForRun(protocol, run)).map(([name, input]) => [name, input.sha256])) : undefined;
   const finalBinding = options.binding ?? (run === "final" ? finalGateBinding(dir) : undefined);
-  writeFileSync(join(folder, `${id}.json`), JSON.stringify({ v: 1, id, studyId: openStudy(dir).study.id, run, commit: frozen, seed, protocolHash: protocolHash(protocol), protocol, executor: {}, stages: {}, stage: "evaluator", status: options.status ?? "succeeded", startedAt: "2030-01-01T00:00:00Z", sealBinding: options.seal ?? designBinding(dir), ...(finalBinding ? { finalBinding, finalWinner: requireFinalInputs(dir).winner } : {}), ...(options.retryOf ? { retryOf: options.retryOf } : {}), metrics: [{ name: "score", value, unit: "points", provenance: "ares-observed" }], outputs: [] }));
+  writeFileSync(join(folder, `${id}.json`), JSON.stringify({ v: 1, id, studyId: openStudy(dir).study.id, run, commit: frozen, seed, protocolHash: protocolHash(protocol), protocol: inputs === undefined ? protocol : frozenProtocol(protocol), ...(inputs === undefined ? {} : { verifiedInputs: inputs }), executor: {}, stages: {}, stage: "evaluator", status: options.status ?? "succeeded", startedAt: "2030-01-01T00:00:00Z", sealBinding: options.seal ?? designBinding(dir), ...(finalBinding ? { finalBinding, finalWinner: requireFinalInputs(dir).winner } : {}), ...(options.retryOf ? { retryOf: options.retryOf } : {}), metrics: [{ name: "score", value, unit: "points", provenance: "ares-observed" }], outputs: [] }));
   appendEvent(dir, actor, "attempt.started", { id, run, commit: frozen, seed }); return id;
 }
-async function setup(direction = "max", ablate = false) {
+async function setup(direction = "max", ablate = false, inputs?: Protocol["inputs"]) {
   const dir = tempDir(); ops.init(dir, { question: "synthetic", mode: "experiment" }, ctx);
   mkdirSync(join(dir, "task", "evaluator"), { recursive: true }); writeFileSync(join(dir, "task", "task.md"), "synthetic"); writeFileSync(join(dir, "task", "evaluator", "run"), "synthetic");
-  await ops.protocol(dir, { v: 1, method: "synthetic", candidate: { image: `fixture@sha256:${"a".repeat(64)}`, command: ["candidate"] }, evaluator: { image: `fixture@sha256:${"b".repeat(64)}`, command: ["evaluator"] }, metrics: [{ name: "score", unit: "points", direction }], seeds: [1, 2, 3, 4], limits: { cpus: 1, memoryMb: 64, pidsLimit: 32, wallSeconds: 60, gpus: 0 }, network: "none", budget: { maxAttempts: 100, maxWallHours: 1, maxGpuHours: 0 } }, ctx);
+  await ops.protocol(dir, { v: 1, method: "synthetic", ...(inputs ? { inputs } : {}), candidate: { image: `fixture@sha256:${"a".repeat(64)}`, command: ["candidate"] }, evaluator: { image: `fixture@sha256:${"b".repeat(64)}`, command: ["evaluator"] }, metrics: [{ name: "score", unit: "points", direction }], seeds: [1, 2, 3, 4], limits: { cpus: 1, memoryMb: 64, pidsLimit: 32, wallSeconds: 60, gpus: 0 }, network: "none", budget: { maxAttempts: 100, maxWallHours: 1, maxGpuHours: 0 } }, ctx);
   await ops.finalSeeds(dir, { v: 1, seeds: [3, 4] }, ctx);
   await ops.selection(dir, { v: 1, run: "investigate", metric: "score", baseline: { commit: BASE }, minSeeds: 2, minDelta: 1 }, ctx);
   for (const seed of [1, 2]) { attempt(dir, BASE, seed, 10, { run: "investigate" }); attempt(dir, WIN, seed, direction === "max" ? 12 : 8, { run: "investigate" }); }
@@ -139,4 +141,59 @@ test("winner changes cannot buy a new final even after only baseline attempts", 
     expect(calls).toBe(0); expect(readFileSync(join(dir, "ledger.jsonl"))).toEqual(before);
     const result = await ops.finalClose(dir, ctx); expect(result.status).toBe("not_qualified"); expect(result.reason).toBe("winner-changed");
   }
+});
+
+test("held-out input verification and mounts follow the run on both attempt stages", async () => {
+  const expected = "b".repeat(64), sealed = "/synthetic/held-out";
+  const inputs = {
+    dev: { path: "/synthetic/dev", sha256: "a".repeat(64), mount: { candidate: "/in/dev", evaluator: "/in/dev" } },
+    sealed: { path: sealed, sha256: expected, final: true as const, mount: { candidate: "/in/sealed", evaluator: "/in/sealed" } },
+  };
+  const dir = await setup("max", false, inputs);
+  await ops.executorSet(dir, { v: 1, kind: "local", workdir: "/private/synthetic-executor" }, ctx);
+  await approve(dir);
+  const fake = runtime(dir), hashed: string[] = [];
+  let heldOutHash = "0".repeat(64);
+  const runner: NonNullable<typeof fake.ctx.runner> = async req => {
+    const source = req.args.at(-1);
+    if (req.command === "python3" && (source === sealed || source === inputs.dev.path)) {
+      hashed.push(source);
+      return { exitCode: 0, stderr: "", stdout: JSON.stringify({ sha256: source === sealed ? heldOutHash : inputs.dev.sha256, files: 1, bytes: 1 }) };
+    }
+    return fake.ctx.runner!(req);
+  };
+  const attemptCtx = { ...fake.ctx, runner };
+  const explore = await runAttempt(dir, request, attemptCtx);
+  expect(explore.verifiedInputs).toEqual({ dev: inputs.dev.sha256 });
+  expect(hashed).toEqual([inputs.dev.path]);
+  const finishStage = async (stage: "candidate" | "evaluator") => {
+    fake.clock.value += 1000;
+    Object.assign(running(fake, stage), { running: false, finishedAt: new Date(fake.clock.value).toISOString() });
+    await reconcileAttempts(dir, attemptCtx);
+  };
+  await finishStage("candidate");
+  const explored = [...fake.containers.values()];
+  expect(explored).toHaveLength(2);
+  for (const container of explored) {
+    expect(container.args).toContain("type=bind,src=/synthetic/dev,dst=/in/dev,readonly");
+    expect(container.args.join(" ")).not.toContain("/in/sealed");
+  }
+  await finishStage("evaluator");
+  expect(hashed).toEqual([inputs.dev.path, inputs.dev.path]);
+  hashed.length = 0;
+  const before = readLedger(dir);
+  await expect(runAttempt(dir, { ...request, run: "final", seed: 3 }, attemptCtx)).rejects.toThrow("executor input sealed: manifest hash mismatch");
+  expect(readLedger(dir)).toEqual(before);
+  expect(fake.containers.size).toBe(2);
+  heldOutHash = expected;
+  const final = await runAttempt(dir, { ...request, run: "final", seed: 3 }, attemptCtx);
+  expect(final.protocolHash).toBe(explore.protocolHash);
+  expect(final.verifiedInputs).toEqual({ dev: inputs.dev.sha256, sealed: expected });
+  expect(hashed).toEqual([inputs.dev.path, sealed, inputs.dev.path, sealed]);
+  const candidate = fake.containers.get(final.stages.candidate!.containerName!)!;
+  fake.clock.value += 1000;
+  Object.assign(candidate, { running: false, finishedAt: new Date(fake.clock.value).toISOString() });
+  const changed = await reconcileAttempts(dir, attemptCtx);
+  const evaluator = fake.containers.get(changed.find(row => row.id === final.id)!.stages.evaluator!.containerName!)!;
+  for (const container of [candidate, evaluator]) expect(container.args).toContain("type=bind,src=/synthetic/held-out,dst=/in/sealed,readonly");
 });

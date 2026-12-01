@@ -58,8 +58,8 @@ export async function screenCandidate(repo: string, commit: string, screen: Prot
     rules.push("evaluatorInputs");
     const tree = await treeBlobs(repo, commit, runner);
     for (const [name, input] of Object.entries(inputs)) {
-      // Only an evaluator-only mount is invisible to the candidate at run time, so only that leak matters.
-      if (!input.mount.evaluator || input.mount.candidate) continue;
+      // Final-only evaluator data is held out during exploration even if the final candidate may read it.
+      if (!input.mount.evaluator || (input.mount.candidate && !input.final)) continue;
       if (input.path === undefined) throw new Error(`attempt screen: evaluator input ${name} has no executor locator; restore its path in design/protocol.json before attempt run`);
       let blobs: { blobs: string[] };
       try { blobs = await hashExecutorInputBlobs(executor, input.path, SCREEN_FILES, runner); }
