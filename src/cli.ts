@@ -373,9 +373,11 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "executor inputs hash": count(spec, positional, 2); result = await ops.executorInputsHash(positional[0]!, positional[1]!, ctx); break;
     case "executor check": {
       count(spec, positional, 1);
-      if (flags["--json"]) result = await ops.executorCheck(positional[0]!, ctx);
+      const run = str("--run");
+      if (run !== undefined && run !== "final") throw new UsageError("executor check: --run must be final; omit it to skip final-only manifests");
+      if (flags["--json"]) result = await ops.executorCheck(positional[0]!, ctx, run);
       else {
-        const report = await ops.executorCheckReport(positional[0]!, ctx);
+        const report = await ops.executorCheckReport(positional[0]!, ctx, run);
         result = report;
         if (report.checks.some(row => row.state === "failed")) code = 1;
       }

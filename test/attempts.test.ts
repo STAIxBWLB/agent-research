@@ -892,7 +892,7 @@ test("AC2/AC5: a screen hit refuses before any attempt record, budget or contain
 test("AC2: a renamed byte copy of an evaluator-only input is refused by input name", async () => {
   const held = "9".repeat(40), shared = "8".repeat(40);
   const inputs = {
-    heldout: { path: "/data/heldout", sha256: "f".repeat(64), mount: { evaluator: "/in/heldout" } },
+    heldout: { path: "/data/heldout", sha256: "f".repeat(64), final: true as const, mount: { evaluator: "/in/heldout" } },
     shared: { path: "/data/shared", sha256: "e".repeat(64), mount: { candidate: "/in/shared", evaluator: "/in/shared" } },
   };
   const { dir, fake } = await setup({ ...protocol(), inputs, screen: { evaluatorInputs: true } });

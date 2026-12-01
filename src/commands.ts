@@ -130,8 +130,8 @@ export async function executorInputsHash(dirArg: string, path: string, ctx: Ctx)
   if (!executor) throw new Error("executor: not configured; run ares executor set <dir> --kind local|ssh [--host ALIAS] --workdir PATH");
   return hashExecutorInput(executor, path, ctx.runner);
 }
-export const executorCheckReport = (dir: string, ctx: Ctx) => checkExecutorReport(dir, ctx.runner);
-export const executorCheck = (dir: string, ctx: Ctx) => checkExecutor(dir, ctx.runner);
+export const executorCheckReport = (dir: string, ctx: Ctx, run?: "final") => checkExecutorReport(dir, ctx.runner, run);
+export const executorCheck = (dir: string, ctx: Ctx, run?: "final") => checkExecutor(dir, ctx.runner, run);
 
 function retentionRefs(raw: unknown): RetainedRef[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 500) throw new Error("retention refs: select 1..500 explicit retained references");

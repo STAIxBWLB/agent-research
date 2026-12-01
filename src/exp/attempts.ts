@@ -12,7 +12,7 @@ import { join, posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { boundedText, commit, gateState, openStudy, plain, readJsonFile, readLedger, readTextBounded, requireExperiment, requireGate, sha256, withLock, StudyLockBusyError, type Actor, type PendingEvent } from "../study.ts";
-import { canonical, designBinding, sameProtocolInputs, frozenProtocol, validateStoredProtocol, protocolHash, readProtocol, readDesign, type Protocol } from "./protocol.ts";
+import { canonical, designBinding, inputsForRun, sameProtocolInputs, frozenProtocol, validateStoredProtocol, protocolHash, readProtocol, readDesign, type Protocol } from "./protocol.ts";
 import { buildContainerArgs, dotRemoteGpus, probeGpuAdmission, gpuDeferred, GpuAdmissionDeferred, validateGpuDevices, validateContainerInputSources, executionPathsOverlap, verifyExecutorInputs, InputVerificationError, checkExecutorInputs, stageContainerName, readExecutor, runOnExecutor, shellQuote, spawnRunner, startWatchdog, type ContainerPaths, type GpuEnvironment, type Executor, type ProcessRunner, type Stage } from "./executor.ts";
 import { resolveSnapshot, transferSnapshot, transferTask } from "./snapshot.ts";
 import { screenCandidate, type ScreenSummary } from "./screen.ts";
@@ -160,7 +160,7 @@ export function validateAttemptRecord(raw: unknown, run: string, wanted: string)
   } else if (raw.pipeline !== undefined) throw new Error("pipeline: version 2 attempt required");
   if (Object.hasOwn(raw.protocol, "inputs")) {
     const protocol = validateStoredProtocol(raw.protocol);
-    const expected = Object.entries(protocol.inputs ?? {}), verified = raw.verifiedInputs;
+    const expected = Object.entries(inputsForRun(protocol, run)), verified = raw.verifiedInputs;
     if (!plain(verified) || Object.keys(verified).length !== expected.length || expected.some(([name, input]) => verified[name] !== input.sha256)) throw new Error("attempt inputs: verified hashes do not match the frozen input identities; restore the last valid attempt record before retrying");
   }
   if (raw.freshRequest !== undefined && (raw.v !== 1 || !plain(raw.freshRequest) || !["off", "eligible"].includes(String(raw.freshRequest.reuse)) || typeof raw.freshRequest.forceFresh !== "boolean")) throw new Error("attempt request controls: malformed fresh request; restore the last valid record before retrying");
@@ -387,11 +387,11 @@ function executionProtocol(dir: string, attempt: Attempt): Protocol {
   if (!Object.keys(attempt.protocol.inputs ?? {}).length) return attempt.protocol;
   let current: Protocol | undefined;
   try { const definition = readProtocol(dir); current = definition ? executionView(definition) : undefined; } catch { /* Return safe recovery guidance rather than private parser details. */ }
-  if (!current || !sameProtocolInputs(current, attempt.protocol)) throw new InputVerificationError("attempt inputs: current design identities differ from the frozen attempt; restore the matching input names, hashes and mounts in design/protocol.json before reconciling or retrying");
+  if (!current || !sameProtocolInputs(current, attempt.protocol)) throw new InputVerificationError("attempt inputs: current design identities differ from the frozen attempt; restore the matching input names, hashes, mounts and final flags in design/protocol.json before reconciling or retrying");
   return { ...attempt.protocol, inputs: current.inputs };
 }
 function stageRecord(attempt: Attempt, stage: Stage, user: string, ctx: AttemptContext): AttemptStage {
-  return { image: attempt.protocol[stage].image, argv: attempt.protocol[stage].command, mounts: [...(stage === "candidate" ? [{ target: "/workspace", readOnly: true }, { target: "/out", readOnly: false }] : [{ target: "/eval", readOnly: true }, { target: "/candidate", readOnly: true }, { target: "/result", readOnly: false }]), ...(pipelineInputRoot(attempt) ? [{ target: "/in", readOnly: true }] : []), ...Object.values(attempt.protocol.inputs ?? {}).flatMap(input => input.mount[stage] ? [{ target: input.mount[stage]!, readOnly: true }] : [])], network: "none", limits: attempt.protocol.limits, user, containerName: stageContainerName(attempt.studyId, attempt.id, stage, attempt.pipeline && stage === "candidate" ? attempt.pipeline.definition.candidate.stages[attempt.pipeline.index]!.name : undefined), startedAt: at(ctx) };
+  return { image: attempt.protocol[stage].image, argv: attempt.protocol[stage].command, mounts: [...(stage === "candidate" ? [{ target: "/workspace", readOnly: true }, { target: "/out", readOnly: false }] : [{ target: "/eval", readOnly: true }, { target: "/candidate", readOnly: true }, { target: "/result", readOnly: false }]), ...(pipelineInputRoot(attempt) ? [{ target: "/in", readOnly: true }] : []), ...Object.values(inputsForRun(attempt.protocol, attempt.run)).flatMap(input => input.mount[stage] ? [{ target: input.mount[stage]!, readOnly: true }] : [])], network: "none", limits: attempt.protocol.limits, user, containerName: stageContainerName(attempt.studyId, attempt.id, stage, attempt.pipeline && stage === "candidate" ? attempt.pipeline.definition.candidate.stages[attempt.pipeline.index]!.name : undefined), startedAt: at(ctx) };
 }
 
 /** Validate observed container settings before describing its sealing as ares-observed. */
@@ -410,8 +410,8 @@ function observed(raw: unknown, attempt: Attempt, protocol: Protocol, ownershipO
   if (inputRoot) mounts.push([inputRoot, "/in", false]);
   const bindMounts = value.Mounts.filter(m => !(plain(m) && m.Type === "tmpfs" && m.Destination === "/tmp"));
   // Input content was verified at launch. A locator relocation must not invalidate an in-flight mount.
-  const inputs = Object.values(protocol.inputs ?? {}), visible = inputs.filter(input => input.mount[attempt.stage] !== undefined);
-  const privateInputs = inputs.filter(input => input.mount[attempt.stage] === undefined);
+  const visible = Object.values(inputsForRun(protocol, attempt.run)).filter(input => input.mount[attempt.stage] !== undefined);
+  const privateInputs = Object.values(protocol.inputs ?? {}).filter(input => !visible.includes(input));
   const workspace = Object.values(attempt.paths);
   const inputMountsValid = visible.every(input => {
     const mount = bindMounts.find(m => plain(m) && m.Destination === input.mount[attempt.stage]);
@@ -630,7 +630,7 @@ async function launch(dir: string, attempt: Attempt, user: string, ctx: AttemptC
     }
     // Keep configuration refusals outside the uncertain container-start catch.
     // The record's own name is authoritative: a stage recorded before study-scoped names must start where inspect looks.
-    args = buildContainerArgs({ protocol, stage: attempt.stage, studyId: attempt.studyId, attemptId: attempt.id, name: attemptContainerName(attempt), seed: attempt.seed, user, paths: attempt.paths, ...(attempt.gpuDevices ? { gpuDevices: attempt.gpuDevices } : {}), ...(attempt.pipeline && attempt.stage === "candidate" ? { pipeline: { name: attempt.pipeline.definition.candidate.stages[attempt.pipeline.index]!.name, inputRoot: pipelineInputRoot(attempt)!, seed: attempt.pipeline.definition.candidate.stages[attempt.pipeline.index]!.seed } } : {}) });
+    args = buildContainerArgs({ protocol, run: attempt.run, stage: attempt.stage, studyId: attempt.studyId, attemptId: attempt.id, name: attemptContainerName(attempt), seed: attempt.seed, user, paths: attempt.paths, ...(attempt.gpuDevices ? { gpuDevices: attempt.gpuDevices } : {}), ...(attempt.pipeline && attempt.stage === "candidate" ? { pipeline: { name: attempt.pipeline.definition.candidate.stages[attempt.pipeline.index]!.name, inputRoot: pipelineInputRoot(attempt)!, seed: attempt.pipeline.definition.candidate.stages[attempt.pipeline.index]!.seed } } : {}) });
     if (attempt.reuse) attempt = await update(dir, attempt.id, recoveryCtx, current => {
       if (current.status !== "running" || current.stage !== attempt.stage || current.pipeline?.index !== attempt.pipeline?.index || current.launching?.token !== attempt.launching?.token) throw new InputVerificationError("reuse: container launch ownership changed; run ares attempt reconcile <dir> after the active control operation finishes before retrying");
       requireCopilotAccept(dir, "hypotheses");
@@ -774,7 +774,7 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
     }
     screened = summary;
   }
-  const verifiedInputs = !existing && protocol.inputs !== undefined ? await verifyExecutorInputs(executor, protocol, ctx.runner ?? spawnRunner) : undefined;
+  const verifiedInputs = !existing && protocol.inputs !== undefined ? await verifyExecutorInputs(executor, protocol, ctx.runner ?? spawnRunner, run) : undefined;
   let gpuDevices: string[] | undefined;
   if (!existing && parallel && protocol.limits.gpus > 0 && !executor.gpu && !dotRemoteGpus(ctx.env ?? process.env)) throw new Error("executor.gpu: parallel GPU attempts require an explicit allow-list; configure GPU settings with ares executor set and retry");
   if (!existing && protocol.limits.gpus > 0 && (executor.gpu || dotRemoteGpus(ctx.env ?? process.env))) {
@@ -916,7 +916,7 @@ async function verifyAndLaunchPending(dir: string, pending: Attempt, ctx: Attemp
     const materialized = pending.pipeline ? await materializePipeline(pending, ctx) : undefined;
     hashes = materialized?.inputHashes; materializationMs = materialized?.materializationMs ?? 0;
     validateContainerInputSources(protocol, pending.paths);
-    await verifyExecutorInputs(pending.executor, protocol, ctx.runner ?? spawnRunner);
+    await verifyExecutorInputs(pending.executor, protocol, ctx.runner ?? spawnRunner, pending.run);
   } catch (error) {
     if (!pending.pipeline) throw error;
     return withControl(dir, () => recordPipelinePreflightFailure(dir, pending, error, ctx, performance.now() - preflightStarted));

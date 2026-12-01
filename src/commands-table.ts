@@ -64,7 +64,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "runners set", summary: "Register the runner trust root for explicit approval", example: "study --file runners.json", usage: "runners set <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
   { name: "executor set", summary: "Configure an experiment executor", example: "study --kind local --workdir /tmp/ares", usage: "executor set <dir> --kind local|ssh [--host ALIAS] --workdir PATH [--retention-cap-bytes BYTES] [--max-concurrent 1..4] [--require-attestation] [--gpu-devices IDS --gpu-min-free-memory-mb MB --gpu-max-load-ratio RATIO] [--json]", mutates: true, options: { "--kind": "value", "--host": "value", "--workdir": "value", "--retention-cap-bytes": "value", "--max-concurrent": "value", "--require-attestation": "flag", "--gpu-devices": "value", "--gpu-min-free-memory-mb": "value", "--gpu-max-load-ratio": "value", ...json } },
   { name: "executor inputs hash", summary: "Hash an input directory on the executor", example: "study /data/inputs", usage: "executor inputs hash <dir> <path> [--json]", mutates: "network", options: json },
-  { name: "executor check", summary: "Check executor readiness", example: "study", usage: "executor check <dir> [--json]", mutates: "network", options: json },
+  { name: "executor check", summary: "Check executor readiness", example: "study", usage: "executor check <dir> [--run final] [--json]", mutates: "network", options: { "--run": "value", ...json } },
   { name: "gate list", summary: "List gates and their current decisions", example: "study", usage: "gate list <dir> [--json]", mutates: false, options: json },
   { name: "gate approve", summary: "Approve the current gate binding", example: "study scope", usage: "gate approve <dir> <scope|screen|design|final|review|runners|plan:node-id|accept:artifact|harness:round-id> [--reason TEXT] [--json]", mutates: true, options: { "--reason": "value", ...json } },
   { name: "gate reject", summary: "Reject the current gate binding", example: "study scope --reason incomplete", usage: "gate reject <dir> <scope|screen|design|final|review|runners|plan:node-id|accept:artifact|harness:round-id> --reason TEXT [--json]", mutates: true, options: { "--reason": "value", ...json } },
@@ -200,6 +200,7 @@ export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
 };
 
 export const FLAG_OVERRIDES: Readonly<Record<string, string>> = {
+  "executor check --run": "Verify final-only input manifests",
   "setup --root": "Pin an absolute release directory",
   "lit search --limit": "Return 1 to 50 candidates",
   "lit list --limit": "Return 1 to 500 candidates",

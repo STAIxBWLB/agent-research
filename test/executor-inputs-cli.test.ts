@@ -81,3 +81,25 @@ test("reserved input names refuse with the shared named error in CLI and MCP", a
   }
   expect(fake.requests).toHaveLength(0);
 });
+
+test("executor check reports final-only inputs and verifies them only when requested", async () => {
+  const f = await fixture(), { runtime, protocol } = await import("./attempt-fixtures.ts");
+  const heldout = "/synthetic/final-only";
+  await ops.protocol(f.dir, { ...protocol(), inputs: {
+    sealed: { path: heldout, sha256: manifest.sha256, final: true, mount: { evaluator: "/in/sealed" } },
+  } }, f.ctx);
+  const fake = runtime(f.dir);
+  const io = { http: f.ctx.http, runner: fake.ctx.runner! };
+  const preview = await run(["executor", "check", f.dir, "--json"], f.env, io);
+  expect(JSON.parse(preview.text).finalInputs).toEqual([{ name: "sealed", state: "declared" }]);
+  expect(fake.requests.some(request => request.args.includes(heldout))).toBe(false);
+  const human = await run(["executor", "check", f.dir], f.env, io);
+  expect(human.text).toContain("Declared for final");
+  expect(fake.requests.some(request => request.args.includes(heldout))).toBe(false);
+  const server = createAresMcp(f.env, f.ctx.http, { runner: fake.ctx.runner! });
+  const report = await server.handlers.ares_executor_check!({ study: f.dir, run: "final" });
+  expect(report).toMatchObject({ finalInputs: [{ name: "sealed", state: "verified" }] });
+  expect(fake.requests.filter(request => request.args.includes(heldout))).toHaveLength(1);
+  fake.inputHash("b".repeat(64));
+  await expect(run(["executor", "check", f.dir, "--run", "final", "--json"], f.env, io)).rejects.toThrow("executor input sealed: manifest hash mismatch");
+});

@@ -7,7 +7,7 @@ import { join, posix } from "node:path";
 import { commit, openStudy, plain, readBytesBounded, readJsonFile, readTextBounded, requireExperiment, sha256, type Actor } from "../study.ts";
 
 export interface Limits { cpus: number; memoryMb: number; pidsLimit: number; wallSeconds: number; gpus: number }
-export interface ProtocolInput { path?: string; sha256: string; mount: { candidate?: string; evaluator?: string } }
+export interface ProtocolInput { path?: string; sha256: string; final?: true; mount: { candidate?: string; evaluator?: string } }
 /** Deterministic only: exact evaluator-only input copies and declared literals, never a model decision. */
 export interface ProtocolScreen { evaluatorInputs?: true; literals?: string[] }
 export interface Protocol {
@@ -80,9 +80,10 @@ function protocolInputs(raw: unknown, stored: boolean): Record<string, ProtocolI
     if (["__proto__", "prototype", "constructor"].includes(name)) throw new Error("protocol.inputs: reserved input name; rename __proto__, prototype or constructor before setting the protocol");
     if (!/^[a-z0-9_-]{1,32}$/.test(name)) throw new Error("protocol.inputs: invalid name; use 1..32 lowercase letters, digits, underscores or hyphens");
     if (stored && plain(descriptor) && Object.hasOwn(descriptor, "path")) throw new Error(`stored protocol.inputs.${name}.path: executor locators are forbidden; restore a path-free frozen protocol with sha256 and mount only`);
-    const input = object(descriptor, stored ? ["sha256", "mount"] : ["path", "sha256", "mount"], `protocol.inputs.${name}`);
+    const input = object(descriptor, stored ? ["sha256", "mount", "final"] : ["path", "sha256", "mount", "final"], `protocol.inputs.${name}`);
     if (!stored && (typeof input.path !== "string" || input.path.length > 4096 || !input.path.startsWith("/") || /[\0\r\n,"]/.test(input.path))) throw new Error(`protocol.inputs.${name}.path: invalid locator; use an absolute executor path without NUL, newlines, commas or double quotes`);
     if (typeof input.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(input.sha256)) throw new Error(`protocol.inputs.${name}.sha256: invalid manifest hash; run ares executor inputs hash <dir> <path> and use its 64 lowercase hex digest`);
+    if (Object.hasOwn(input, "final") && input.final !== true) throw new Error(`protocol.inputs.${name}.final: expected true or omitted; use true for a final-only input or remove the field`);
     const targets = object(input.mount, ["candidate", "evaluator"], `protocol.inputs.${name}.mount`);
     if (!Object.keys(targets).length) throw new Error(`protocol.inputs.${name}.mount: missing stage; declare candidate, evaluator or both`);
     const mount: ProtocolInput["mount"] = {};
@@ -95,7 +96,7 @@ function protocolInputs(raw: unknown, stored: boolean): Record<string, ProtocolI
       }
       mount[stage] = target;
     }
-    result.push([name, { ...(!stored ? { path: canonicalExecutorPath(input.path as string) } : {}), sha256: input.sha256, mount }]);
+    result.push([name, { ...(!stored ? { path: canonicalExecutorPath(input.path as string) } : {}), sha256: input.sha256, mount, ...(input.final === true ? { final: true as const } : {}) }]);
   }
   return Object.fromEntries(result);
 }
@@ -161,13 +162,18 @@ export function frozenProtocol(protocol: ProtocolDefinition): ProtocolDefinition
   if (protocol.v === 2) return validateStageProtocol(protocol);
   const hasLocators = plain(protocol.inputs) && Object.values(protocol.inputs).some(input => plain(input) && Object.hasOwn(input, "path"));
   const normalized = hasLocators ? validateProtocol(protocol) : validateStoredProtocol(protocol);
-  if (normalized.inputs !== undefined) normalized.inputs = Object.fromEntries(Object.entries(normalized.inputs).map(([name, input]) => [name, { sha256: input.sha256, mount: { ...input.mount } }]));
+  if (normalized.inputs !== undefined) normalized.inputs = Object.fromEntries(Object.entries(normalized.inputs).map(([name, input]) => [name, { sha256: input.sha256, mount: { ...input.mount }, ...(input.final === true ? { final: true as const } : {}) }]));
   return normalized;
 }
 export function protocolHash(protocol: ProtocolDefinition): string {
   if (protocol.v === 2) return stageProtocolHash(protocol);
   const { budget: _budget, ...comparable } = frozenProtocol(protocol);
   return sha256(canonical(comparable));
+}
+/** A caller without a declared run gets the exploratory input set. */
+export function inputsForRun(protocol: Protocol, run?: string): Record<string, ProtocolInput> {
+  const inputs = protocol.inputs ?? {};
+  return run === "final" ? inputs : Object.fromEntries(Object.entries(inputs).filter(([, input]) => input.final !== true));
 }
 /** Locator edits do not alter the input identities a frozen attempt consumes. */
 export function sameProtocolInputs(left: Protocol, right: Protocol): boolean {
