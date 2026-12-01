@@ -431,6 +431,14 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
         : await ops.cardImport(positional[0]!, positional.slice(1), { vault }, ctx, env);
       break;
     }
+    case "lit export-refs": {
+      if (positional.length < 1) throw new UsageError(`usage: ares ${spec.usage}`);
+      const vault = str("--vault");
+      if (vault === undefined) throw new UsageError("lit export-refs: --vault is required; pass the registered vault id (vmem vaults list)");
+      const confirm = str("--confirm");
+      result = await ops.exportReferences(positional[0]!, positional.slice(1), { vault, ...(flags["--with-cards"] ? { withCards: true } : {}), ...(confirm !== undefined ? { confirm } : {}) }, ctx, env);
+      break;
+    }
     case "lit card list": count(spec, positional, 1); result = ops.cardList(positional[0]!); break;
     case "lit card": {
       count(spec, positional, 2);

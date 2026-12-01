@@ -3,6 +3,7 @@
 - Compare the complete diff with the linked phase spec (child issue of #1) and its acceptance criteria.
 - Important: a path that lets an unverified or excluded reference into `references.bib` or past `cite check`; a gate that stays approved after its bound content changed; a network failure reported as `exists: no`; an API key, request URL or response body written to disk or the ledger.
 - Important: unbounded reads (files, stdin, HTTP bodies), unknown fields or options accepted silently, a write that happens before validation, a lock left behind on failure.
+- Important: a failed or partly failed command records no gate approval; it keeps a receipt only for writes that actually landed, including a write an external command applied but reported as failed (exit code versus its structured result).
 - Important: CLI and MCP behaving differently for the same operation; a command missing from `src/commands-table.ts`.
 - Important (experiments): digest-pinned images and argv-only commands; protocol validation and task traversal bounds before writes; survey-mode refusals; exact protocol/task design binding including budget, with budget excluded only from attempt protocol identity.
 - Important (executor): distinct candidate/evaluator containers, no candidate task or `/result` mount, read-only evaluator inputs, all isolation flags/limits and non-root user verified from observed configuration. Workdirs are explicit/private/owned, SSH argv and mount paths cannot inject options, and snapshots execute the requested full commit with archive containment.

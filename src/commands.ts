@@ -51,7 +51,7 @@ import { verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, renderBib } from "./lit/bibtex.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
 import { cardPath, validateCard } from "./lit/cards.ts";
-import { createVaultClient, exportCards, importCards, listCards, previewCardExport } from "./memory/vault-cards.ts";
+import { createVaultClient, exportCards, exportDeadline, exportRefs, importCards, listCards, previewCardExport, previewRefExport } from "./memory/vault-cards.ts";
 import { designBinding, protocolHash, readDesign, readProtocol, setProtocol } from "./exp/protocol.ts";
 import { requireExperiment } from "./study.ts";
 import { checkExecutor, checkExecutorReport, setExecutor, readExecutor, hashExecutorInput, type InputManifest } from "./exp/executor.ts";
@@ -365,6 +365,13 @@ export async function cardExport(dirArg: string, ids: string[], options: { vault
   return exportCards(dir, options.vault, ids, options.confirm, ctx.actor, client, () => requireGate(dir, study, "scope", binder(dir)), options.modelFamily);
 }
 /** Copies cards from vault reference notes for included, identifier-verified candidates; needs the scope gate and never changes verification, screening or other gates. */
+/** Read-only without --confirm; with the current fingerprint, creates missing vault reference notes (and, with --with-cards, adds own cards). Needs the screen gate. */
+export async function exportReferences(dirArg: string, ids: string[], options: { vault: string; withCards?: boolean; confirm?: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = process.env) {
+  const { dir, study } = openStudy(dirArg), withCards = options.withCards === true;
+  const client = createVaultClient(options.vault, dir, ctx.runner, env, options.confirm === undefined ? undefined : exportDeadline());
+  if (options.confirm === undefined) return previewRefExport(dir, options.vault, ids, withCards, client);
+  return exportRefs(dir, options.vault, ids, withCards, options.confirm, ctx.actor, client, () => requireGate(dir, study, "screen", binder(dir)));
+}
 export async function cardImport(dirArg: string, ids: string[], options: { vault: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = process.env) {
   const { dir, study } = openStudy(dirArg), client = createVaultClient(options.vault, dir, ctx.runner, env);
   return importCards(dir, options.vault, ids, ctx.actor, client, () => requireGate(dir, study, "scope", binder(dir)));

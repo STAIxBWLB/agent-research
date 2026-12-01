@@ -173,7 +173,7 @@ function checkReport(report: Report, command: string, value: Row, context: Outpu
 
 const CHECKS = new Set(["paper check", "cite check", "executor check", "renderer check", "lesson check", "skill check", "experience check", "watch run"]);
 const VIEW_NAMES = new Set(["idea report", "lessons", "lit flow", "lit queries", "retention inspect", "review checklist", "manifest", "lineage compare", "executor inputs hash"]);
-const PREVIEWS = new Set(["archive", "retention prune", "lit card export", "harness close", "harness adopt"]);
+const PREVIEWS = new Set(["archive", "retention prune", "lit card export", "lit export-refs", "harness close", "harness adopt"]);
 const COMPLETED: Readonly<Record<string, string>> = {
   init: "Created the study", scope: "Saved the study scope", protocol: "Saved the experiment protocol",
   selection: "Saved the selection rule", "selection calibrate": "Recorded the calibration recommendation", "idea categories": "Saved the idea categories",
@@ -185,7 +185,7 @@ const COMPLETED: Readonly<Record<string, string>> = {
   "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
   "attempt run": "Recorded the attempt", "attempt cancel": "Cancelled the attempt", "attempt reconcile": "Reconciled the attempts",
   "console add": "Registered the study", "console remove": "Removed the study registration",
-  archive: "Published the selected notes", "retention prune": "Pruned the retained references", "lit card export": "Exported the selected cards",
+  archive: "Published the selected notes", "retention prune": "Pruned the retained references", "lit card export": "Exported the selected cards", "lit export-refs": "Exported the selected references",
 };
 
 const NEXT: Readonly<Record<string, string[]>> = {
@@ -342,6 +342,11 @@ export function renderResult(command: string, result: unknown, code: number, col
       const cards = array(value.cards).map(record);
       report.note(`Export ${cards.length} cards`, "value");
       for (const card of cards) report.note(text(card.id), "value");
+    }
+    if (command === "lit export-refs") {
+      const notes = array(value.notes).map(record), work = notes.filter(note => note.action !== "none");
+      report.note(`Write ${work.length} of ${notes.length} reference notes`, "value");
+      for (const note of work) report.note(`${text(note.action)} ${text(note.note)}`, "value");
     }
     if (command === "retention prune") report.note(`Remove ${context.previewCount ?? "the"} retained references from ${context.values["--file"] ?? "the supplied input"}`, "value");
     if (value.recovery) report.note(text(value.recovery));

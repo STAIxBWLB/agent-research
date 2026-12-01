@@ -315,6 +315,10 @@
     " ares Lit card import\n  ✓  Lit card import completed · synthetic · available",
     "\u001b[1;34m ares Lit card import\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Lit card import completed · synthetic · available"
   ],
+  "lit export-refs": [
+    " ares Lit export-refs\n  ✓  Exported the selected references · synthetic · available",
+    "\u001b[1;34m ares Lit export-refs\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Exported the selected references · synthetic · available"
+  ],
   "lit card list": [
     " ares Lit card list\n  Id:          synthetic\n  State:       available\n  Changed:     true\n  Started At:  1d ago",
     "\u001b[1;34m ares Lit card list\u001b[0m\n  \u001b[34mId:\u001b[0m          synthetic\n  \u001b[34mState:\u001b[0m       available\n  \u001b[34mChanged:\u001b[0m     true\n  \u001b[34mStarted At:\u001b[0m  1d ago"
