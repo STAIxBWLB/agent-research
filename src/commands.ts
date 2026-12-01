@@ -1,3 +1,4 @@
+import { AREV_INPUT_BYTES, convertArevReview, parseArevReceipt } from "./paper/arev-receipt.ts";
 import type { PaperDocument } from "./paper/document.ts";
 import { colorFor, fillMessage, outputAscii, renderError, streamWidth } from "./cli-output.ts";
 import {proposeLesson, decideLesson, checkLesson, listLessonCandidates} from "./harness/lesson-candidates.ts";
@@ -675,6 +676,18 @@ export async function paperRenderStep(dirArg: string, ctx: Pick<Ctx, "actor" | "
 
 export async function reviewAdd(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor">) {
   const { dir } = openStudy(dirArg); return withLock(dir, () => addReview(dir, raw, ctx.actor));
+}
+export async function reviewAddFromArev(dirArg: string, receiptFile: string, options: { sidecar?: string; checklist?: string }, ctx: Pick<Ctx, "actor">) {
+  const { dir } = openStudy(dirArg);
+  const jsonFile = (path: string, field: string): unknown => {
+    try { return JSON.parse(readTextBounded(path, AREV_INPUT_BYTES)); }
+    catch { throw new Error(`review arev: cannot read ${field} as JSON within 1 MiB; pass a valid regular JSON file and retry`); }
+  };
+  const receipt = parseArevReceipt(jsonFile(receiptFile, "receipt"));
+  const sidecar = options.sidecar === undefined ? undefined : jsonFile(options.sidecar, "sidecar");
+  const checklist = options.checklist === undefined ? undefined : jsonFile(options.checklist, "checklist");
+  const report = convertArevReview(receipt, sidecar, checklist);
+  return withLock(dir, () => addReview(dir, report, ctx.actor, receipt.provenance));
 }
 export async function reviewResolve(dirArg: string, target: string, reason: string, ctx: Pick<Ctx, "actor">) {
   const { dir } = openStudy(dirArg); return withLock(dir, () => resolveReview(dir, target, reason, ctx.actor));

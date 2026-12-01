@@ -1,3 +1,4 @@
+import type { ArevProvenance } from "./arev-receipt.ts";
 import { requireCopilotAccept, CopilotAcceptError } from "../copilot.ts";
 import { boundedText, commit, onlyKeys, openStudy, plain, readLedger, sha256, type Actor, type LedgerEvent } from "../study.ts";
 import { readCurrentBuild } from "./build.ts";
@@ -39,7 +40,7 @@ export interface ReviewPointFindings {
   findings: { reviewId: string; findingId: string; kind: ReviewFinding["kind"]; blocking: boolean }[];
 }
 interface Resolution { reason: string; actor: Actor; at: string }
-interface ReviewRecord { id: string; report: ReviewReport; actor: Actor; at: string; resolutions: Record<string, Resolution> }
+interface ReviewRecord { id: string; arev?: ArevProvenance; report: ReviewReport; actor: Actor; at: string; resolutions: Record<string, Resolution> }
 function bad(message: string): never { throw new Error(`review: ${message}; inspect ares review show, correct the report or target, and retry`); }
 function text(raw: unknown, field: string, max = 4000): string {
   let value: string;
@@ -104,7 +105,10 @@ export function foldReviews(events: LedgerEvent[]): ReviewRecord[] {
     if (event.type === "review.added") {
       const id = identifier(event.data.id, "stored review id"), report = validateReview(event.data.review, false), count = (counts.get(report.buildSha256) ?? 0) + 1;
       if (count > 100 || rows.some(row => row.id === id)) bad("review journal has duplicate ids or more than 100 reviews for one build; restore its last valid version");
-      counts.set(report.buildSha256, count); rows.push({ id, report, actor: event.actor, at: event.at, resolutions: Object.create(null) as Record<string, Resolution> });
+      const arev = event.data.arev;
+      if (arev !== undefined && (!plain(arev) || ![arev.packetId, arev.ledgerEntrySha256].every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))) bad("stored arev provenance is invalid");
+      counts.set(report.buildSha256, count); rows.push({ id, report, actor: event.actor, at: event.at, resolutions: Object.create(null) as Record<string, Resolution>,
+        ...(arev === undefined ? {} : { arev: { packetId: arev.packetId as string, ledgerEntrySha256: arev.ledgerEntrySha256 as string } }) });
     } else if (event.type === "review.resolved") {
       const row = rows.find(row => row.id === event.data.reviewId), finding = row?.report.findings.find(f => f.id === event.data.findingId);
       if (!row || !finding || event.data.buildSha256 !== row.report.buildSha256 || row.resolutions[finding.id]) bad("resolution journal references a missing or already resolved finding; restore its last valid version");
@@ -114,10 +118,12 @@ export function foldReviews(events: LedgerEvent[]): ReviewRecord[] {
   return rows;
 }
 /** Caller holds the study lock; report ids are generated, findings never disappear by vote. */
-export function addReview(dirArg: string, raw: unknown, actor: Actor) {
+export function addReview(dirArg: string, raw: unknown, actor: Actor, arev?: ArevProvenance) {
   const { dir, study } = openStudy(dirArg);
   requireCopilotAccept(dir, "paper");
-  const report = validateReview(raw), current = readCurrentBuild(dir), events = readLedger(dir), rows = foldReviews(events);
+  const report = validateReview(raw), current = readCurrentBuild(dir);
+  if (arev && report.buildSha256 !== current.evidenceSha256) bad(`stale arev evidence hash ${report.buildSha256}, expected ${current.evidenceSha256}; export a review of the current paper build`);
+  const events = readLedger(dir), rows = foldReviews(events);
   if (!report.checklist.survey && surveyChecklistMode(dir, study.mode) === "require") bad("checklist.survey is required by study.toml [review] surveyChecklist = \"require\"; add the six survey answers listed by ares review checklist (false answers are allowed)");
   if (!report.readback && readbackMode(dir) === "require") bad("readback is required by study.toml [review] readback = \"require\"; add readback.claims with 1 to 8 single-line claims the manuscript makes");
   if (report.buildSha256 !== current.evidenceSha256) bad("stale buildSha256; use the evidenceSha256 from the current ares paper build output");
@@ -126,7 +132,8 @@ export function addReview(dirArg: string, raw: unknown, actor: Actor) {
   if (rows.some(row => row.id === id)) bad("review id collision; inspect the journal before retrying");
   // ponytail: the ledger's existing 64 KiB event limit is stricter than individual text/count limits combined.
   if (Buffer.byteLength(JSON.stringify(report)) > 60 * 1024) bad("combined report exceeds the 60 KiB review payload ceiling; shorten texts or submit fewer findings per report");
-  commit(dir, [], [{ actor, type: "review.added", data: { id, review: report } }]); return { id, ...report };
+  commit(dir, [], [{ actor, type: "review.added", data: { id, review: report, ...(arev ? { arev } : {}) } }]);
+  return { id, ...report, ...(arev ? { arev } : {}) };
 }
 export function resolveReview(dirArg: string, target: string, reason: string, actor: Actor) {
   const { dir } = openStudy(dirArg);
