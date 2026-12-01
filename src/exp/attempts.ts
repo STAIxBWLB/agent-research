@@ -11,7 +11,7 @@ import { hostname } from "node:os";
 import { join, posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { boundedText, commit, openStudy, plain, readJsonFile, readTextBounded, requireExperiment, requireGate, sha256, withLock, StudyLockBusyError, type Actor, type PendingEvent } from "../study.ts";
+import { boundedText, commit, gateState, openStudy, plain, readJsonFile, readLedger, readTextBounded, requireExperiment, requireGate, sha256, withLock, StudyLockBusyError, type Actor, type PendingEvent } from "../study.ts";
 import { canonical, designBinding, sameProtocolInputs, frozenProtocol, validateStoredProtocol, protocolHash, readProtocol, readDesign, type Protocol } from "./protocol.ts";
 import { buildContainerArgs, dotRemoteGpus, probeGpuAdmission, gpuDeferred, GpuAdmissionDeferred, validateGpuDevices, validateContainerInputSources, executionPathsOverlap, verifyExecutorInputs, InputVerificationError, checkExecutorInputs, stageContainerName, readExecutor, runOnExecutor, shellQuote, spawnRunner, startWatchdog, type ContainerPaths, type GpuEnvironment, type Executor, type ProcessRunner, type Stage } from "./executor.ts";
 import { resolveSnapshot, transferSnapshot, transferTask } from "./snapshot.ts";
@@ -40,7 +40,7 @@ export interface RunnerAttestation {
   receipt: AttemptReceiptV1; signature: string; publicKey: string;
 }
 export function attemptEligible(attempt: Attempt): boolean {
-  return attempt.executor.requireAttestation !== true || (attempt.attestation !== undefined && attempt.attestationRefusal === undefined);
+  return attempt.executor.requireAttestation !== true || attempt.attestation !== undefined;
 }
 export interface AttemptOptions { hubAttempt?: HubAttempt; repo: string; commit: string; seed?: number; run?: string; label?: string; retry?: string; detach?: boolean; expectedId?: string; reuse?: "off" | "eligible"; forceFresh?: boolean }
 /** collectEvaluation is T4's validating adapter; T3 does not parse or validate metric schemas. */
@@ -1130,13 +1130,13 @@ function checkRunnerObservation(attempt: Attempt, receipt: AttemptReceiptV1): vo
 
 function reconcileRunnerReceipt(dir: string, attempt: Attempt): string | undefined {
   const refuse = (reason: string) => {
-    if (attempt.attestationRefusal === reason) return undefined;
+    if (attempt.attestation || attempt.attestationRefusal === reason) return undefined;
     attempt.attestationRefusal = reason;
     return "attempt.attestation.refused";
   };
   let bytes: string;
   try {
-    bytes = readTextBounded(join(posix.dirname(attempt.paths.snapshot), "runner-receipt.json"), RUNNER_RECEIPT_BYTES, { noFollow: true, preserveBom: true });
+    bytes = readTextBounded(join(posix.dirname(attempt.paths.snapshot), "runner-receipt.json"), RUNNER_RECEIPT_BYTES, { noFollow: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return attempt.executor.requireAttestation && !attempt.attestation ? refuse("receipt: missing; relay runner-receipt.json and reconcile again") : undefined;
@@ -1149,32 +1149,31 @@ function reconcileRunnerReceipt(dir: string, attempt: Attempt): string | undefin
   if (!plain(raw) || Object.keys(raw).length !== 2 || !Object.hasOwn(raw, "receipt") || !Object.hasOwn(raw, "signature"))
     return refuse("receipt: expected receipt and signature only; relay a v1 runner-receipt.json");
   try {
-    const receipt = parseAttemptReceipt(raw.receipt), receiptSha256 = sha256(bytes);
+    const receipt = parseAttemptReceipt(raw.receipt);
     const known = load(dir).find(record => record.attestation?.receiptId === receipt.receiptId);
     if (known?.attestation) {
-      if (known.attestation.receiptSha256 !== receiptSha256) return refuse("receipt.receiptId: already recorded with different bytes; relay the original receipt");
+      if (known.attestation.signature !== raw.signature || canonical(known.attestation.receipt) !== canonical(receipt)) return refuse("receipt.receiptId: already recorded with different signed content; relay the original receipt");
       if (known.id !== attempt.id) return refuse("receipt.attemptId: attempt or protocol identity mismatch");
-      if (!attempt.attestationRefusal) return undefined;
-      delete attempt.attestationRefusal;
-      return "attempt.attestation.restored";
+      return undefined;
     }
     if (attempt.attestation) return refuse("receipt.receiptId: attempt already has a different receipt; relay the original receipt");
-    const { study } = openStudy(dir);
     const trust = readRunnerDocument(dir);
-    requireGate(dir, study, "runners", gate => gate === "runners" ? trust?.binding : undefined);
+    if (gateState("runners", readLedger(dir), () => trust?.binding).state !== "approved")
+      return refuse("receipt: runners gate is not approved; set and approve the trust root, then reconcile again");
     const declared = attempt.hubAttempt;
     const result = verifyAttemptReceipt(receipt, raw.signature, {
       runners: trust?.registry ?? {}, projectId: declared?.projectId ?? receipt.projectId,
       attempt: declared && { id: declared.attemptId, projectId: declared.projectId, protocolHash: declared.protocolHash, codeCommit: attempt.commit },
     });
     checkRunnerObservation(attempt, result.receipt);
+    const receiptSha256 = sha256(canonical({ receipt, signature: raw.signature }));
     attempt.attestation = { ...result, receipt: JSON.parse(canonical(result.receipt)) as AttemptReceiptV1, receiptId: receipt.receiptId, receiptSha256, signature: raw.signature as string };
     if (result.sealed) attempt.sealing.verifiedBy = "runner-attested";
     delete attempt.attestationRefusal;
     return "attempt.attested";
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
-    const reason = /^(receipt[.:]|research\.runners|runners:)/.test(message) ? message : "receipt: runners gate is not approved; set and approve the trust root, then reconcile again";
+    const reason = /^(receipt[.:]|research\.runners|runners:)/.test(message) ? message : "receipt: attempt or study ledger could not be read; inspect the attempt and gate list, then reconcile again";
     return refuse(reason);
   }
 }

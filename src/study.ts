@@ -61,7 +61,7 @@ export function writeAtomic(path: string, text: string | Uint8Array, maxBytes: n
 }
 
 /** Read a regular file, stopping one byte past `maxBytes`: special files and oversize files are refused without buffering them. */
-export interface ReadOptions { noFollow?: boolean; uid?: number; preserveBom?: boolean }
+export interface ReadOptions { noFollow?: boolean; uid?: number }
 function readChunksBounded(path: string, maxBytes: number, options: ReadOptions, consume: (chunk: Buffer) => void): number {
   // Non-blocking open: a FIFO without a writer would otherwise block before the type check.
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (options.noFollow ? constants.O_NOFOLLOW : 0));
@@ -92,7 +92,7 @@ export function hashFileBounded(path: string, maxBytes: number, options: ReadOpt
   return { sha256: hash.digest("hex"), bytes };
 }
 export function readTextBounded(path: string, maxBytes: number, options: ReadOptions = {}): string {
-  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: options.preserveBom ?? false }).decode(readBytesBounded(path, maxBytes, options)); }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(readBytesBounded(path, maxBytes, options)); }
   catch (error) { if (error instanceof TypeError) throw new Error(`${path}: not valid UTF-8`); throw error; }
 }
 export function readJsonFile(path: string, maxBytes: number): unknown {

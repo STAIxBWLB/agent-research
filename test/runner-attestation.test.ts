@@ -83,7 +83,7 @@ async function terminal(selection = false) {
   return { dir, ctx, current, receipt, file };
 }
 
-test("late receipt is gated, preserves metrics and status, and replays identical bytes without writes", async () => {
+test("late receipt is gated, preserves metrics and status, and preserves verified eligibility across later files", async () => {
   const { dir, ctx, current, receipt, file } = await terminal();
   expect(current.status).toBe("succeeded");
   expect(current.attestationRefusal).toContain("receipt: missing");
@@ -109,10 +109,20 @@ test("late receipt is gated, preserves metrics and status, and replays identical
   expect(row.attestation).toEqual({ provenance: "runner-attested", sealed: true, keyHash: attested.attestation?.keyHash });
   const text = JSON.stringify(row);
   for (const raw of [key, signed(receipt), receipt.receiptId, mount.path]) expect(text).not.toContain(raw);
-  writeFileSync(file, envelope(receipt) + "\n");
-  await reconcileAttempts(dir, ctx);
-  expect(showAttempt(dir, current.id).attestationRefusal).toContain("already recorded with different bytes");
-  expect(attemptEligible(showAttempt(dir, current.id))).toBe(false);
+  for (const relay of [
+    envelope(receipt) + "\n",
+    JSON.stringify({ signature: signed(receipt), receipt: JSON.parse(canonical(receipt)) }, null, 2),
+    "malformed",
+    envelope({ ...receipt, receiptId: "different-receipt" }),
+    envelope({ ...receipt, exitStatus: 1 }),
+  ]) {
+    writeFileSync(file, relay);
+    expect(await reconcileAttempts(dir, ctx)).toEqual([]);
+    const after = showAttempt(dir, current.id);
+    expect(after).toEqual(attested);
+    expect(attemptEligible(after)).toBe(true);
+    expect(readLedger(dir)).toEqual(before);
+  }
   await ops.runnersSet(dir, { runners: { synthetic: { ...registry.synthetic, revoked: true } } }, { actor });
   expect(ops.attemptShow(dir, current.id)).toMatchObject({ attestationKeyStatus: "revoked" });
 });
