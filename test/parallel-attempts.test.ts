@@ -238,6 +238,19 @@ test("default cap retains a verified running container when the start receipt is
   }
 });
 
+test("cancelling an absent GPU container charges through cancellation without an exit receipt", async () => {
+  const { dir, fake } = await setup(gpuProtocol(1));
+  await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2, gpu: { devices: [0], minFreeMemoryMb: 1, maxLoadRatio: 1 } }, actor));
+  const attempt = await runAttempt(dir, request, { ...fake.ctx, env: {} });
+  fake.containers.delete(attempt.stages.candidate!.containerName!);
+  fake.clock.value += 25_000;
+  const cancelled = await cancelAttempt(dir, attempt.id, undefined, fake.ctx);
+  expect(cancelled.status).toBe("cancelled");
+  expect(cancelled.stages.candidate?.containerId).toBeDefined();
+  expect(cancelled.stages.candidate?.exitCode).toBeUndefined();
+  expect(budgetUsage([cancelled])).toEqual({ attempts: 1, wallHours: 25 / 3600, gpuHours: 25 / 3600 });
+});
+
 test("late loss of a GPU evaluator charges through loss observation up to the reservation ceiling", async () => {
   const { dir, fake } = await setup(gpuProtocol(1));
   await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2, gpu: { devices: [0], minFreeMemoryMb: 1, maxLoadRatio: 1 } }, actor));

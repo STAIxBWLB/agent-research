@@ -211,21 +211,24 @@ export function budgetUsage(attempts: Attempt[], time = Date.now()) {
     const settled = (attempt.executor.maxConcurrentAttempts ?? 1) > 1 && attempt.status !== "running";
     const started = Date.parse(attempt.startedAt), limits = attempt.protocol.limits;
     const lost = settled && attempt.status === "unknown" && attempt.reason === "lost";
-    const lossObservedAt = attempt.endedAt ? Date.parse(attempt.endedAt) : time;
+    const terminalAt = attempt.endedAt ? Date.parse(attempt.endedAt) : time;
+    const unconfirmedExit = (stage: AttemptStage) => stage.exitCode === undefined && (!!stage.containerId || (lost && stage === currentStage));
     // Ponytail: SSH observations use the executor clock. Reservation ceilings bound clock-skew overcharges.
     const observed = () => Math.max(started, ...stages.flatMap(stage => stage?.containerId
       ? [Date.parse((stage.exitCode !== undefined && stage.endedAt) || stage.startedAt)]
       : []));
     const end = settled
-      ? currentStage?.exitCode !== undefined && currentStage.endedAt ? Date.parse(currentStage.endedAt) : lost ? lossObservedAt : observed()
-      : lossObservedAt;
+      ? lost || stages.some(stage => stage && unconfirmedExit(stage)) ? Math.max(terminalAt, observed())
+        : currentStage?.exitCode !== undefined && currentStage.endedAt ? Date.parse(currentStage.endedAt) : observed()
+      : terminalAt;
     const elapsed = Math.max(0, end - started) / 3_600_000;
     if (!Number.isFinite(elapsed)) throw new Error("attempt timing: malformed; restore valid timestamps before starting an attempt");
     wallHours += settled ? Math.min(elapsed, limits.wallSeconds / 3600) : elapsed;
     let attemptGpuHours = 0;
     for (const stage of stages) {
       if (!stage || (settled && !stage.containerId && !(lost && stage === currentStage))) continue;
-      const stageEnd = stage.endedAt && (!settled || stage.exitCode !== undefined) ? Date.parse(stage.endedAt) : end;
+      const stageEnd = settled && unconfirmedExit(stage) ? terminalAt
+        : stage.endedAt && (!settled || stage.exitCode !== undefined) ? Date.parse(stage.endedAt) : end;
       const hours = Math.max(0, stageEnd - Date.parse(stage.startedAt)) / 3_600_000;
       if (!Number.isFinite(hours) || !Number.isFinite(stage.limits.gpus)) throw new Error("attempt timing: malformed; restore valid stage timestamps and limits before starting an attempt");
       attemptGpuHours += hours * stage.limits.gpus;
