@@ -16,8 +16,8 @@ import { fakeHttp, tempDir } from "./helpers.ts";
 const person = { kind: "person" as const }, hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const VERIFIED = "doi:10.1234/synthetic.export", ARXIV = "arxiv:2502.04321", EXCLUDED = "doi:10.1234/synthetic.excluded", UNVERIFIED = "doi:10.1234/synthetic.unverified";
 
-/** A fake vmem over in-memory notes: search, show (whole and --section), new (refuses an existing stem, V08) and append with --expected-sha. */
-function fakeVault(notes: Record<string, string>) {
+/** A fake vmem over in-memory notes: vaults list, search, show (whole and --section), new (refuses an existing stem, V08, and vmem's stem and description limits) and append with --expected-sha. */
+function fakeVault(notes: Record<string, string>, registry = { root: "/synthetic/vault" }) {
   const calls: string[][] = [];
   const opt = (args: string[], name: string) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
   const runner: ProcessRunner = async (request: ProcessRequest) => {
@@ -25,10 +25,12 @@ function fakeVault(notes: Record<string, string>) {
     expect(args.slice(2).filter((a, i, all) => a.startsWith("-") && !a.startsWith("--") && !/^--/.test(all[i - 1] ?? ""))).toEqual([]);
     const reply = (exitCode: number, value: unknown) => ({ exitCode, stdout: JSON.stringify(value), stderr: exitCode ? "vmem: refused" : "" });
     const [verb, , target] = args;
+    if (verb === "vaults") return reply(0, [{ id: "test-vault", path: registry.root }]);
     if (verb === "search") return reply(0, Object.entries(notes).filter(([, text]) => text.toLowerCase().includes(target!.toLowerCase())).map(([path]) => ({ path, type: "reference" })));
     if (verb === "new") {
       const path = `${target}.md`;
       if (notes[path] !== undefined) return reply(1, { ok: false, applied: false, issues: [{ code: "V08", message: "note already exists" }], changes: [] });
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(target!) || [...opt(args, "--description")!].length > 200) return reply(1, { ok: false, applied: false, issues: [{ code: "V01", message: "invalid" }], changes: [] });
       const extra = JSON.parse(opt(args, "--extra")!) as Record<string, unknown>;
       const head = Object.entries({ ...extra, type: opt(args, "--type"), title: opt(args, "--title"), source: opt(args, "--source") }).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n");
       notes[path] = `---\n${head}\n---\n# ${opt(args, "--title")}\n`;
@@ -73,7 +75,7 @@ test("AC1: preview writes nothing, unverified or excluded candidates refuse, and
   const preview = await ops.exportReferences(s.dir, [], { vault: "test-vault" }, ctx) as { fingerprint: string; notes: { id: string; action: string; note: string; frontmatter?: Record<string, unknown> }[]; wouldWrite: boolean };
   expect(preview.wouldWrite).toBe(true);
   expect(preview.notes.map(n => [n.id, n.action])).toEqual([[VERIFIED, "create"], [ARXIV, "none"]]);
-  expect(preview.notes[0]!.frontmatter).toMatchObject({ type: "reference", citekey: "verified2026", doi: "10.1234/synthetic.export", year: 2026, authors: ["Synthetic Author", "Second Author"], source: { tool: "ares", candidate: VERIFIED } });
+  expect(preview.notes[0]!.frontmatter).toMatchObject({ type: "reference", citekey: "verified2026", doi: "10.1234/synthetic.export", year: 2026, authors: ["Synthetic Author", "Second Author"], source: `ares:study/${hash(JSON.parse(readFileSync(join(s.dir, "study.json"), "utf8")).id)}/candidate/${hash(VERIFIED)}` });
   expect(JSON.stringify(preview)).not.toContain("Synthetic export?");
   expect(ledgerBytes(s.dir)).toEqual(before); expect(JSON.stringify(vault.notes)).toBe(notesBefore);
   expect(vault.calls.some(c => c[0] === "new" || c[0] === "append")).toBe(false);
@@ -240,4 +242,78 @@ test("review fixes: the ledger preflight covers the widest receipt, an append wi
   // The preflighted receipt (same vault and fingerprint, widest entry per row) is never shorter than what is committed.
   const preflight = { ...receipt.data, notes: [widestRefEntry({ id: ARXIV, action: "card" })] };
   expect(Buffer.byteLength(JSON.stringify(preflight))).toBeGreaterThanOrEqual(Buffer.byteLength(JSON.stringify(receipt.data)));
+});
+
+test("paired review: a DOI-verified candidate never matches or writes its unverified arXiv id", async () => {
+  const s = await study(), both = { ...candidate(VERIFIED, "verified2026"), arxivId: "2502.04321" };
+  both.verify!.subject = verifySubject(both);
+  saveCandidates(s.dir, [both]);
+  const vault = fakeVault({ "other-paper.md": existing("arxiv_id", "2502.04321") }), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, ctx) as { fingerprint: string; notes: { action: string; frontmatter?: Record<string, unknown> }[] };
+  expect(preview.notes).toMatchObject([{ action: "create" }]);
+  expect(preview.notes[0]!.frontmatter!.arxiv_id).toBeUndefined();
+  await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: preview.fingerprint }, ctx);
+  expect(vault.notes["other-paper.md"]).toBe(existing("arxiv_id", "2502.04321"));
+});
+
+test("paired review: a candidate without a citekey and a long author and DOI still pass vmem's stem and description limits", async () => {
+  const s = await study(), doi = `10.1234/${"x".repeat(150)}`, id = `doi:${doi}`;
+  const long: Candidate = { ...candidate(id, "unused"), authors: ["A".repeat(100), "B"] };
+  delete long.citekey; long.verify!.subject = verifySubject(long);
+  saveCandidates(s.dir, [long]);
+  const vault = fakeVault({}), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [id], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  const done = await ops.exportReferences(s.dir, [id], { vault: "test-vault", confirm: preview.fingerprint }, ctx) as { written: { note: string }[] };
+  expect(done.written[0]!.note).toMatch(/^doi-10-1234-x+-[a-f0-9]{8}\.md$/);
+});
+
+test("paired review: a create vmem applied but whose log append failed is receipted, with a warning", async () => {
+  const s = await study(), vault = fakeVault({});
+  const logFails: ProcessRunner = async request => {
+    const result = await vault.runner(request);
+    return request.args[0] === "new" ? { ...result, exitCode: 1, stdout: JSON.stringify({ ...JSON.parse(result.stdout), log: { ok: false } }) } : result;
+  };
+  const ctx = { ...s.ctx, runner: logFails };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  const done = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: preview.fingerprint }, ctx) as { written: { note: string }[]; warnings?: { code: string; nextStep: string }[] };
+  expect(done.written).toHaveLength(1);
+  expect(done.warnings).toMatchObject([{ code: "vault-log", nextStep: expect.stringContaining("vmem log append") }]);
+  expect(readLedger(s.dir).at(-1)).toMatchObject({ type: "lit.refs.exported", data: { notes: [{ id: VERIFIED, action: "create" }] } });
+});
+
+test("paired review: a partly failed confirm keeps its receipt but records no gate approval", async () => {
+  const s = await study(), vault = fakeVault({});
+  await ops.card(s.dir, VERIFIED, { summary: "Synthetic summary." }, s.ctx);
+  const failingAppend: ProcessRunner = async request => request.args[0] === "append" ? { exitCode: 1, stdout: JSON.stringify({ ok: false }), stderr: "" } : vault.runner(request);
+  const ctx = { ...s.ctx, runner: failingAppend };
+  const approvals = () => readLedger(s.dir).filter(e => e.type === "gate.approve" && e.data.gate === "screen").length;
+  const before = approvals();
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", withCards: true }, ctx) as { fingerprint: string };
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", withCards: true, confirm: preview.fingerprint }, ctx)).rejects.toThrow(/append refused/);
+  expect(readLedger(s.dir).at(-1)!.type).toBe("lit.refs.exported");
+  expect(approvals()).toBe(before);
+});
+
+test("paired review: provenance is a vmem-valid source string, a full search page refuses, and a re-registered vault or a raced note refuses", async () => {
+  const s = await study(), registry = { root: "/synthetic/vault" }, vault = fakeVault({}, registry), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  registry.root = "/synthetic/other";
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: preview.fingerprint }, ctx)).rejects.toThrow(/stale fingerprint/);
+  const fresh = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  let searches = 0;
+  const racing: ProcessRunner = async request => {
+    // The confirm's plan search finds nothing; a note lands before its pre-create re-check.
+    if (request.args[0] === "search" && ++searches === 2) vault.notes["raced.md"] = existing("doi", "10.1234/synthetic.export");
+    return vault.runner(request);
+  };
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: fresh.fingerprint }, { ...ctx, runner: racing })).rejects.toThrow(/appeared in vault test-vault during the export; preview again/);
+  expect(vault.calls.some(c => c[0] === "new")).toBe(false);
+  const full: ProcessRunner = async request => request.args[0] === "search" ? { exitCode: 0, stdout: JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ path: `n${i}.md` }))), stderr: "" } : vault.runner(request);
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...ctx, runner: full })).rejects.toThrow(/returned 500 notes, the most ares reads/);
+  const created = fakeVault({}), sources: string[] = [];
+  const capture: ProcessRunner = async request => { if (request.args[0] === "new") sources.push(request.args[request.args.indexOf("--source") + 1]!); return created.runner(request); };
+  const p = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...ctx, runner: capture }) as { fingerprint: string };
+  await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: p.fingerprint }, { ...ctx, runner: capture });
+  expect(sources).toHaveLength(1);
+  expect(sources[0]).toMatch(/^ares:study\/[a-f0-9]{64}\/candidate\/[a-f0-9]{64}$/);
 });
