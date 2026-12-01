@@ -1,3 +1,5 @@
+import { attemptAttestationStatus, attemptEligible } from "./exp/attempts.ts";
+import { runnerBinding, setRunners } from "./exp/runner-attestation.ts";
 import type { PaperDocument } from "./paper/document.ts";
 import { colorFor, fillMessage, outputAscii, renderError, streamWidth } from "./cli-output.ts";
 import {proposeLesson, decideLesson, checkLesson, listLessonCandidates} from "./harness/lesson-candidates.ts";
@@ -69,10 +71,10 @@ export function binder(dir: string, rounds?: readonly HarnessRound[]): Binder {
     harness ??= new Map(readHarnessRounds(dir).map(round => [round.id, harnessRoundBinding(round)]));
     return harness.get(id);
   };
-  return gate => isHarnessGate(gate) ? harnessHash(gate.slice(8)) : gate.startsWith("accept:") ? copilotBinding(dir, gate.slice(7) as AcceptArtifact) : gate === "review" ? reviewBinding(dir) : gate === "final" ? finalGateBinding(dir) : gate.startsWith("plan:") ? planGateBinding(readPlanState(dir, readLedger(dir)), gate) : gate === "scope" ? scopeHash(dir) : gate === "design" ? designBinding(dir) : includedHash(loadCandidates(dir));
+  return gate => isHarnessGate(gate) ? harnessHash(gate.slice(8)) : gate.startsWith("accept:") ? copilotBinding(dir, gate.slice(7) as AcceptArtifact) : gate === "review" ? reviewBinding(dir) : gate === "final" ? finalGateBinding(dir) : gate.startsWith("plan:") ? planGateBinding(readPlanState(dir, readLedger(dir)), gate) : gate === "scope" ? scopeHash(dir) : gate === "design" ? designBinding(dir) : gate === "runners" ? runnerBinding(dir) : includedHash(loadCandidates(dir));
 }
 function gateName(value: string): GateName {
-  if (!GATES.includes(value as GateName) && !ACCEPT_ARTIFACTS.some(artifact => value === `accept:${artifact}`) && !value.startsWith("plan:") && !isHarnessGate(value)) throw new Error("unknown gate: unsupported name; run ares gate list <dir> and choose a listed gate before approval or rejection");
+  if (value !== "runners" && !GATES.includes(value as GateName) && !ACCEPT_ARTIFACTS.some(artifact => value === `accept:${artifact}`) && !value.startsWith("plan:") && !isHarnessGate(value)) throw new Error("unknown gate: unsupported name; run ares gate list <dir> and choose a listed gate before approval or rejection");
   return value as GateName;
 }
 function ids(values: string[]): string[] {
@@ -211,9 +213,18 @@ export async function attemptRun(dir: string, options: AttemptOptions, ctx: Ctx)
   catch (error) { if (error instanceof GpuAdmissionDeferred) result = error.result; else throw error; }
   return warnings ? { ...result, warnings } : result;
 }
+export async function runnersSet(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor">) {
+  const { dir } = openStudy(dirArg);
+  return withLock(dir, () => {
+    setRunners(dir, raw, ctx.actor);
+    return gateState("runners", readLedger(dir), binder(dir));
+  });
+}
 export const attemptList = (dir: string, options: AttemptListOptions = {}) => listAttemptSummaries(dir, options);
 export const attemptShow = (dir: string, id: string) => {
-  const attempt = showAttempt(dir, id);
+  const record = showAttempt(dir, id);
+  const attempt = record.hubAttempt || record.executor.requireAttestation
+    ? { ...record, attestationKeyStatus: attemptAttestationStatus(dir, record), eligible: attemptEligible(record) } : record;
   if (attempt.v !== 3) return attempt;
   const reuseView = attemptReuseView(attempt, readLedger(dir));
   return reuseView === undefined ? attempt : {...attempt, reuseView};
@@ -256,13 +267,13 @@ export function gateList(dirArg: string) {
   const harness = study.mode === "experiment" ? readHarnessRounds(dir, events) : [], bind = binder(dir, harness);
   const plan = foldPlan(events);
   const accepts = ACCEPT_ARTIFACTS.filter(artifact => resolveAutonomy(study.autonomy, `accept:${artifact}`) === "copilot").map(artifact => `accept:${artifact}` as GateName);
-  const gates: GateName[] = [...accepts, ...GATES.filter(g => (g !== "design" && g !== "final") || study.mode === "experiment"), ...(plan?.nodes.filter(n => n.kind === "gate").map(n => `plan:${n.id}` as GateName) ?? []), ...harness.map(round => `harness:${round.id}` as GateName)];
+  const gates: GateName[] = [...accepts, ...(study.mode === "experiment" && bind("runners") ? ["runners" as const] : []), ...GATES.filter(g => (g !== "design" && g !== "final") || study.mode === "experiment"), ...(plan?.nodes.filter(n => n.kind === "gate").map(n => `plan:${n.id}` as GateName) ?? []), ...harness.map(round => `harness:${round.id}` as GateName)];
   return gates.map(g => gateState(g, events, bind));
 }
 
 export async function gateDecide(dirArg: string, gate: string, decision: "approve" | "reject", reason: string | undefined, ctx: Ctx, guard?: () => void) {
   const { dir, study } = openStudy(dirArg), name = gateName(gate), why = reason === undefined ? undefined : boundedText(reason, "--reason", 500);
-  if (name === "design" || name === "final" || isHarnessGate(name)) requireExperiment(study);
+  if (name === "design" || name === "final" || name === "runners" || isHarnessGate(name)) requireExperiment(study);
   return withLock(dir, () => {
     guard?.();
     if (name === "final") requireFinalInputs(dir);

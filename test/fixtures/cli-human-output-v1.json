@@ -382,5 +382,9 @@
   "cite check": [
     " ares Cite check\n\n▸ Passed\n  ✓  No findings\n\n✓ 1 ok",
     "\u001b[1;34m ares Cite check\u001b[0m\n\n\u001b[1;35m▸ Passed\u001b[0m\n  \u001b[1;32m✓ \u001b[0m No findings\n\n\u001b[1;32m✓ 1 ok\u001b[0m"
+  ],
+  "runners set": [
+    " ares Runners set\n  ✓  Saved the runner trust root · synthetic · available",
+    "\u001b[1;34m ares Runners set\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Saved the runner trust root · synthetic · available"
   ]
 }

@@ -1,14 +1,14 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { assertWritable, boundedText, commit, onlyKeys, openStudy, plain, readLedger, readTextBounded, requireExperiment, sha256, type Actor, type LedgerEvent } from "../study.ts";
-import { listAttempts, type AttemptStatus } from "./attempts.ts";
+import { attemptEligible, listAttempts, type AttemptStatus } from "./attempts.ts";
 import { readProtocol } from "./protocol.ts";
 import { readFinalSeeds, finalSeedsHash } from "./final.ts";
 import { metricValue, pairSamples, readClosedInvestigation, type Sample, type PairedSamples } from "./investigate.ts";
 
 export const MAX_ABLATIONS = 200, ABLATE_BYTES = 1_048_576;
 export interface Ablation { id: string; commit: string; removes: string }
-type Exclusion = "other-protocol" | "before-selection" | "missing-start-event" | "undeclared-seed" | "reserved-seed" | "undeclared-ablation" | "later-success";
+type Exclusion = "other-protocol" | "before-selection" | "missing-start-event" | "undeclared-seed" | "reserved-seed" | "undeclared-ablation" | "later-success" | "attestation-required";
 type AttemptsByStatus = Record<AttemptStatus, string[]>;
 export interface AblateRow extends Ablation { attempts: AttemptsByStatus; perSeed: Sample[]; paired: PairedSamples; reason: "no-data" | "reference-seeds" | "no-shared-seeds" | "paired" }
 export interface AblateResult {
@@ -89,6 +89,7 @@ function calculate(input: ReturnType<typeof context>): { result: AblateResult; r
     }
     if (!protocol.seeds.includes(a.seed)) reasons.push("undeclared-seed");
     if (reserved.includes(a.seed)) reasons.push("reserved-seed");
+    if (!attemptEligible(a)) reasons.push("attestation-required");
     if (!reasons.length && a.status === "succeeded" && row) {
       if (row.perSeed.some(s => s.seed === a.seed)) reasons.push("later-success");
       else row.perSeed.push({ seed: a.seed, attempt: a.id, value: metricValue(a, closed.result.metric) });

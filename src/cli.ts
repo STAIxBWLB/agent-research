@@ -42,7 +42,12 @@ export function parse(spec: CommandSpec, args: string[], output: OutputOptions =
     if (word === "-" || !word.startsWith("-")) { positional.push(word); continue; }
     const kind = spec.options[word];
     if (!kind || word in flags) throw new UsageError(`${spec.name}: unknown or repeated option ${word}; use ares --help and pass each supported option once`);
-    if (kind === "value") {
+    if (kind === "triple") {
+      const values = args.slice(i + 1, i + 4);
+      if (values.length !== 3 || values.some(value => value.startsWith("--"))) throw new UsageError(`${word}: pass PROJECT ATTEMPT PROTOCOL_HASH`);
+      flags[word] = JSON.stringify(values);
+      i += 3;
+    } else if (kind === "value") {
       const value = args[++i];
       if (value === undefined || (value.startsWith("--") && value !== "-")) throw new UsageError(`${spec.name}: ${word} needs a value; use ares --help for its accepted values`);
       flags[word] = value;
@@ -114,7 +119,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     if (typeof value === "string") values[flag] = value;
     if (["--json", "--ascii", "--color"].includes(flag)) continue;
     commandArgs.push(flag);
-    if (typeof value === "string") commandArgs.push(value);
+    if (typeof value === "string") commandArgs.push(...(spec.options[flag] === "triple" ? JSON.parse(value) as string[] : [value]));
   }
   output.context = { args: commandArgs, values, now: io.now?.() ?? Date.now() };
   const color = colorFor(output.options, output.tty ?? false, env);
@@ -343,6 +348,13 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 2); const file = str("--file"); if (!file) throw new UsageError(`usage: ares ${spec.usage}`);
       result = await ops.harnessImport(positional[0]!, positional[1]!, await readInput(file, io), ctx); break;
     }
+    case "runners set": {
+      count(spec, positional, 1);
+      const file = str("--file");
+      if (!file) throw new UsageError(`usage: ares ${spec.usage}`);
+      result = await ops.runnersSet(positional[0]!, await readInput(file, io), ctx);
+      break;
+    }
     case "executor set": {
       count(spec, positional, 1);
       const kind = str("--kind"), workdir = str("--workdir");
@@ -356,7 +368,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       if (concurrency !== undefined && !/^[1-4]$/.test(concurrency)) throw new UsageError("--max-concurrent: expected an integer in 1..4");
       const cap = str("--retention-cap-bytes");
       if (cap !== undefined && !/^[0-9]{1,13}$/.test(cap)) throw new UsageError("--retention-cap-bytes: expected an integer byte count in 1..1099511627776");
-      result = await ops.executorSet(positional[0]!, { v: 1, kind, workdir, ...(concurrency === undefined ? {} : { maxConcurrentAttempts: Number(concurrency) }), ...(cap !== undefined ? { retentionCapBytes: Number(cap) } : {}), ...(str("--host") !== undefined ? { host: str("--host") } : {}), ...(gpu ? { gpu } : {}) }, ctx); break;
+      result = await ops.executorSet(positional[0]!, { v: 1, kind, workdir, ...(flags["--require-attestation"] ? { requireAttestation: true } : {}), ...(concurrency === undefined ? {} : { maxConcurrentAttempts: Number(concurrency) }), ...(cap !== undefined ? { retentionCapBytes: Number(cap) } : {}), ...(str("--host") !== undefined ? { host: str("--host") } : {}), ...(gpu ? { gpu } : {}) }, ctx); break;
     }
     case "executor inputs hash": count(spec, positional, 2); result = await ops.executorInputsHash(positional[0]!, positional[1]!, ctx); break;
     case "executor check": {
@@ -373,7 +385,9 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 1);
       const repo = str("--repo"), commit = str("--commit"), chosenSeed = seed(str("--seed"));
       if (!repo || !commit) throw new UsageError("attempt run: repo/commit missing; use --repo PATH --commit FULL_40_HEX_SHA");
-      const attempt = await ops.attemptRun(positional[0]!, { repo, commit, ...(chosenSeed !== undefined ? { seed: chosenSeed } : {}), ...(str("--run") !== undefined ? { run: str("--run") } : {}), ...(str("--label") !== undefined ? { label: str("--label") } : {}), ...(str("--retry") !== undefined ? { retry: str("--retry") } : {}), ...(str("--reuse") !== undefined ? { reuse: str("--reuse") as "off" | "eligible" } : {}), ...(flags["--force-fresh"] ? { forceFresh: true } : {}), detach: !!flags["--detach"] }, ctx);
+      const binding = str("--hub-attempt");
+      const [projectId, attemptId, protocolHash] = (binding === undefined ? [] : JSON.parse(binding)) as [string, string, string];
+      const attempt = await ops.attemptRun(positional[0]!, { repo, commit, ...(binding === undefined ? {} : { hubAttempt: { projectId, attemptId, protocolHash } }), ...(chosenSeed !== undefined ? { seed: chosenSeed } : {}), ...(str("--run") !== undefined ? { run: str("--run") } : {}), ...(str("--label") !== undefined ? { label: str("--label") } : {}), ...(str("--retry") !== undefined ? { retry: str("--retry") } : {}), ...(str("--reuse") !== undefined ? { reuse: str("--reuse") as "off" | "eligible" } : {}), ...(flags["--force-fresh"] ? { forceFresh: true } : {}), detach: !!flags["--detach"] }, ctx);
       if (attempt.status === "deferred") code = 75;
       else if (attempt.status !== "running" && attempt.status !== "succeeded") code = 1;
       result = attempt; break;
