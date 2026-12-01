@@ -651,7 +651,7 @@ test("input identity drift on restart refuses with restore guidance before a new
   const p = inputProtocol(), { dir, fake } = await setup(p), first = await runAttempt(dir, request, fake.ctx);
   running(fake, "candidate").running = false;
   await withLock(dir, () => setProtocol(dir, { ...p, inputs: { ...p.inputs, heldout: { ...p.inputs!.heldout!, sha256: "b".repeat(64) } } }, actor));
-  await expect(reconcileAttempts(dir, fake.ctx)).rejects.toThrow("restore the matching input names, hashes and mounts");
+  await expect(reconcileAttempts(dir, fake.ctx)).rejects.toThrow("restore the matching input names, hashes, mounts and final flags");
   expect(showAttempt(dir, first.id).stage).toBe("candidate");
   expect(fake.containers.size).toBe(1);
 });
@@ -889,7 +889,7 @@ test("AC2/AC5: a screen hit refuses before any attempt record, budget or contain
   expect(JSON.stringify(refused)).not.toContain(canary);
 });
 
-test("AC2: a renamed byte copy of an evaluator-only input is refused by input name", async () => {
+test("AC2: a renamed byte copy of a final-only evaluator input is refused by input name", async () => {
   const held = "9".repeat(40), shared = "8".repeat(40);
   const inputs = {
     heldout: { path: "/data/heldout", sha256: "f".repeat(64), final: true as const, mount: { evaluator: "/in/heldout" } },

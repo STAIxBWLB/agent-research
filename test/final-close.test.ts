@@ -179,6 +179,8 @@ test("held-out input verification and mounts follow the run on both attempt stag
     expect(container.args.join(" ")).not.toContain("/in/sealed");
   }
   await finishStage("evaluator");
+  expect(hashed).toEqual([inputs.dev.path, inputs.dev.path]);
+  hashed.length = 0;
   const before = readLedger(dir);
   await expect(runAttempt(dir, { ...request, run: "final", seed: 3 }, attemptCtx)).rejects.toThrow("executor input sealed: manifest hash mismatch");
   expect(readLedger(dir)).toEqual(before);
@@ -187,7 +189,7 @@ test("held-out input verification and mounts follow the run on both attempt stag
   const final = await runAttempt(dir, { ...request, run: "final", seed: 3 }, attemptCtx);
   expect(final.protocolHash).toBe(explore.protocolHash);
   expect(final.verifiedInputs).toEqual({ dev: inputs.dev.sha256, sealed: expected });
-  expect(hashed).toEqual([inputs.dev.path, inputs.dev.path, sealed, inputs.dev.path, sealed]);
+  expect(hashed).toEqual([inputs.dev.path, sealed, inputs.dev.path, sealed]);
   const candidate = fake.containers.get(final.stages.candidate!.containerName!)!;
   fake.clock.value += 1000;
   Object.assign(candidate, { running: false, finishedAt: new Date(fake.clock.value).toISOString() });
