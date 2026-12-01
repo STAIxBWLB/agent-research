@@ -109,13 +109,21 @@ test.each(["suite-managed", "relative-override", "invalid-receipt"] as const)("u
   const before = files.map(file => fs.readFileSync(file));
   const options = code === "relative-override" ? { ...f.options, env: { ...f.env, AGENT_SUITE_HOME: "relative" } } : f.options;
   const undone = runSetup("claude", "undo", options);
-  const reason = { "suite-managed": "run asuite sync", "relative-override": "supply an absolute directory", "invalid-receipt": "check the suite receipt" }[code];
+  const reason = { "suite-managed": "run asuite sync", "relative-override": "supply an absolute directory", "invalid-receipt": "repair or restore the suite receipt" }[code];
   expect(undone.applied).toBe(false);
   const action = undone.actions[0]!;
   expect(action.change).toBe("refused");
   expect(action.code).toBe(code);
   expect(action.reason ?? "").toContain(reason);
   expect(action.reason ?? "").not.toContain("restore its setup receipt");
+  const noReceipt = runSetup("claude", "undo", { ...options, env: {
+    ...options.env,
+    AGENTHUB_HOME: join(f.home, "fresh-family"),
+    AGENT_SUITE_HOME: code === "relative-override" ? "relative" : dirname(paths.suiteReceipts!),
+  } });
+  expect(noReceipt.applied).toBe(false);
+  expect(noReceipt.actions[0]?.change).toBe("none");
+  expect(noReceipt.actions[0]?.code).toBeUndefined();
   expect(files.map(file => fs.readFileSync(file))).toEqual(before);
   if (code === "invalid-receipt") expect(fs.readlinkSync(suite.receipt)).toBe(target);
 });

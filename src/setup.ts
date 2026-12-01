@@ -133,9 +133,10 @@ function refuseAction(action: SetupAction, error: unknown): void {
     return;
   }
   action.code = error.code;
+  // agent-hosts 0.6.0 uses the same invalid-receipt code for caller and suite receipts.
   const hint = error.code === "suite-managed" || error.code === "relative-override" ? ""
     : error.code === "invalid-receipt" && error.reason.includes("cannot read the suite receipt")
-      ? "; check the suite receipt and run asuite sync before retrying"
+      ? "; repair or restore the suite receipt (asuite sync if asuite owns it), then rerun ares setup"
       : "; correct the config or restore its setup receipt, then rerun ares setup";
   action.reason = `setup: ${error.reason}${hint}`;
 }
