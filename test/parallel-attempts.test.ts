@@ -135,7 +135,7 @@ test("a missing start receipt retains the GPU and is recovered without a duplica
   expect(fake.containers.size).toBe(1);
 });
 
-test("a broken sibling does not prevent progress and lost attempts settle using recorded observations", async () => {
+test("a broken sibling does not prevent progress and loss keeps its budget charge through observation", async () => {
   const p = protocol();
   p.budget.maxWallHours = 130 / 3600;
   const { dir, fake } = await setup(p);
@@ -159,8 +159,8 @@ test("a broken sibling does not prevent progress and lost attempts settle using 
   await reconcileAttempts(dir, fake.ctx);
   const lost = showAttempt(dir, first.id);
   expect(lost.status).toBe("unknown");
-  expect(budgetUsage([lost])).toEqual({ attempts: 1, wallHours: 0, gpuHours: 0 });
-  expect((await runAttempt(dir, { ...request, seed: 3 }, fake.ctx)).status).toBe("running");
+  expect(budgetUsage([lost])).toEqual({ attempts: 1, wallHours: 60 / 3600, gpuHours: 0 });
+  await expect(runAttempt(dir, { ...request, seed: 3 }, fake.ctx)).rejects.toThrow("maxWallHours");
 });
 
 test("a prepared stage waits safely on a busy controller and resumes without a fresh attempt", async () => {
@@ -238,7 +238,7 @@ test("default cap retains a verified running container when the start receipt is
   }
 });
 
-test("late loss of a GPU evaluator charges only its observed candidate usage", async () => {
+test("late loss of a GPU evaluator charges through loss observation up to the reservation ceiling", async () => {
   const { dir, fake } = await setup(gpuProtocol(1));
   await withLock(dir, () => setExecutor(dir, { ...executor, maxConcurrentAttempts: 2, gpu: { devices: [0], minFreeMemoryMb: 1, maxLoadRatio: 1 } }, actor));
   const attempt = await runAttempt(dir, request, { ...fake.ctx, env: {} });
@@ -252,7 +252,7 @@ test("late loss of a GPU evaluator charges only its observed candidate usage", a
   await reconcileAttempts(dir, fake.ctx);
   const lost = showAttempt(dir, attempt.id);
   expect(lost.status).toBe("unknown");
-  expect(budgetUsage([lost])).toEqual({ attempts: 1, wallHours: 10 / 3600, gpuHours: 10 / 3600 });
+  expect(budgetUsage([lost])).toEqual({ attempts: 1, wallHours: 60 / 3600, gpuHours: 60 / 3600 });
 });
 
 test("observed parallel overruns settle at the wall and GPU reservation ceilings", async () => {
