@@ -6,7 +6,7 @@
       "name": "@staix/agent-research",
       "dependencies": {
         "@staix/agent-hosts": "0.6.0",
-        "@staix/cli-output": "0.1.4",
+        "@staix/cli-output": "0.1.5",
         "@staix/mcp-stdio": "0.5.0",
       },
       "devDependencies": {
@@ -21,7 +21,7 @@
 
     "@staix/agent-hosts": ["@staix/agent-hosts@0.6.0", "", {}, "sha512-umaokwQ4dI/driQ1uLo04zhIuEsQDlKUY2Ax+5tV6cxBQCa4spDdwd//bCwEkgP1hH5CLnMIkPK2nMSNmrUOaw=="],
 
-    "@staix/cli-output": ["@staix/cli-output@0.1.4", "", {}, "sha512-2Ko8ReyjGwYHJMwuBnql5Zbhn6pWQLdw01rJjCT/jn1N0OTU8dTTwhhhF+tHjeOWhm0aJhOXEL8Qm74E0LGR5g=="],
+    "@staix/cli-output": ["@staix/cli-output@0.1.5", "", {}, "sha512-RaOZI1X3YAa1tQ8MBO5MANJ58vSqQhtoHlExSm9eyW+2IZuNFEPekaynwsr2l6nOq9MzqDwA7EtCiYbF9p8wYg=="],
 
     "@staix/mcp-stdio": ["@staix/mcp-stdio@0.5.0", "", {}, "sha512-xw1+S3FvJbwnSYCog975j/dnitbIyXRF43BeyOQC4pLcBlwpH+FyU1gV1KigCsD1KHZsOEF1erp3t6VUDDoHIA=="],
 
