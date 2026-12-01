@@ -143,7 +143,7 @@ export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "--for": "Set the intent for ranking lessons",
   "--force-fresh": "Require fresh execution",
   "--hub-attempt": "Bind the hub project, attempt ID and protocol hash",
-  "--require-attestation": "Require a runner receipt for experiment eligibility",
+  "--require-attestation": "Require a verified runner receipt",
   "--from-run": "Read baseline attempts from this run",
   "--gpu-devices": "Select GPU IDs as ID[,ID...]",
   "--gpu-max-load-ratio": "Set the maximum GPU load ratio",

@@ -409,7 +409,7 @@ const HELP_GROUPS = [
   ["Literature", "lit", "watch"],
   ["Gates", "gate", "autonomy"],
   ["Plan", "plan", "run"],
-  ["Experiments", "protocol", "executor", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage"],
+  ["Experiments", "protocol", "executor", "runners", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage"],
   ["Harness and experience", "harness", "experience"],
   ["Memory", "archive", "lesson", "lessons", "skill"],
   ["Paper and review", "paper", "renderer", "review", "cite"],
