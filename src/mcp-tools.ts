@@ -226,7 +226,7 @@ export const ARES_TOOLS: readonly McpTool[] = [
   { name: "ares_lit_card_list", description: "List stored cards with their fields and, for reused cards, the vault note and provenance.", inputSchema: obj({ study }, ["study"]), annotations: read },
   { name: "ares_lit_verify", description: "Check DOI or arXiv identifiers at Crossref, DataCite or arXiv and compare title and year. Never judges whether a paper supports a claim.", inputSchema: obj({ study, ids }, ["study"]), annotations: net },
   { name: "ares_lit_bib", description: "Write refs/references.bib from included and verified candidates. Needs the screen gate. Citekeys never change once assigned.", inputSchema: obj({ study }, ["study"]), annotations: write },
-  { name: "ares_review_add", description: "Record a bounded current-evidence-hash review with self-reported model family and checklist. Contradictions are always blocking; 100 reports per build, 200 findings per report, 4000-byte texts and a 60 KiB combined payload ceiling. Starts no build or controller.", inputSchema: obj({ study, review: REVIEW }, ["study", "review"]), annotations: write },
+  { name: "ares_review_add", description: "Record a bounded current-evidence-hash review with self-reported model family and checklist. Contradictions are always blocking; 100 reports per build, 200 findings per report, 4000-byte texts and a 60 KiB combined payload ceiling. Starts no build or controller. Pass review, or from=arev with receiptFile and optional sidecar or checklist JSON file paths.", inputSchema: obj({ study, review: REVIEW, from: { type: "string", enum: ["arev"] }, receiptFile: text(4096), sidecar: text(4096), checklist: text(4096) }, ["study"]), annotations: write },
   { name: "ares_review_resolve", description: "Resolve a recorded review-id/finding-id with an explicit reason and actor. No votes or automatic contradiction resolution; historical reports stay in the ledger.", inputSchema: obj({ study, target: text(257), reason: text(4000) }, ["study", "target", "reason"]), annotations: write },
   { name: "ares_review_show", description: "Read current build/check readiness, review families, checklists, reviewer read-backs beside plan point claims (never matched or scored) and unresolved blocking findings. Claims readiness is unavailable (agent-hub#931) and nonblocking. Starts no network, build or controller.", inputSchema: obj({ study }, ["study"]), annotations: read },
   { name: "ares_review_checklist", description: "List the six optional survey checklist keys with their questions, the same wording reviewers answer in checklist.survey. Answers are displayed and never gate. Opens no study.", inputSchema: obj({}, []), annotations: read },
@@ -342,7 +342,13 @@ export function createAresMcp(env: NodeJS.ProcessEnv, http: Http = createHttp(en
     ares_lit_card_list: a => ops.cardList(dir(a)),
     ares_lit_verify: a => ops.verify(dir(a), (a.ids as string[] | undefined) ?? [], ctx),
     ares_lit_bib: a => ops.bib(dir(a), ctx),
-    ares_review_add: a => ops.reviewAdd(dir(a), a.review, ctx),
+    ares_review_add: a => {
+      if (a.from === "arev" && typeof a.receiptFile === "string" && a.review === undefined) {
+        return ops.reviewAddFromArev(dir(a), a.receiptFile, { ...(a.sidecar === undefined ? {} : { sidecar: a.sidecar as string }), ...(a.checklist === undefined ? {} : { checklist: a.checklist as string }) }, ctx);
+      }
+      if (a.review !== undefined && [a.from, a.receiptFile, a.sidecar, a.checklist].every(value => value === undefined)) return ops.reviewAdd(dir(a), a.review, ctx);
+      throw new Error("review add: choose either review or from=arev with receiptFile; sidecar and checklist apply only to arev intake");
+    },
     ares_review_resolve: a => ops.reviewResolve(dir(a), a.target as string, a.reason as string, ctx),
     ares_review_show: a => ops.reviewShow(dir(a)),
     ares_review_checklist: () => ops.reviewChecklistShow(),
