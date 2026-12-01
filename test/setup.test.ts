@@ -110,8 +110,12 @@ test.each(["suite-managed", "relative-override", "invalid-receipt"] as const)("u
   const options = code === "relative-override" ? { ...f.options, env: { ...f.env, AGENT_SUITE_HOME: "relative" } } : f.options;
   const undone = runSetup("claude", "undo", options);
   const reason = { "suite-managed": "run asuite sync", "relative-override": "supply an absolute directory", "invalid-receipt": "check the suite receipt" }[code];
-  expect(undone).toMatchObject({ applied: false, actions: [{ change: "refused", code, reason: expect.stringContaining(reason) }] });
-  expect(undone.actions[0]?.reason).not.toContain("restore its setup receipt");
+  expect(undone.applied).toBe(false);
+  const action = undone.actions[0]!;
+  expect(action.change).toBe("refused");
+  expect(action.code).toBe(code);
+  expect(action.reason ?? "").toContain(reason);
+  expect(action.reason ?? "").not.toContain("restore its setup receipt");
   expect(files.map(file => fs.readFileSync(file))).toEqual(before);
   if (code === "invalid-receipt") expect(fs.readlinkSync(suite.receipt)).toBe(target);
 });
