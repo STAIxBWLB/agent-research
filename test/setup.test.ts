@@ -93,6 +93,29 @@ test("suite-managed entries refuse preview and apply with asuite recovery guidan
   expect(fs.readFileSync(receipt.receipt)).toEqual(receiptBefore);
 });
 
+test.each(["suite-managed", "relative-override", "invalid-receipt"] as const)("undo reports %s and preserves the config and both receipts", code => {
+  const f = fixture();
+  expect(runSetup("claude", "undo", f.options)).toMatchObject({ applied: false, actions: [{ change: "none" }] });
+  const caller = runSetup("claude", "apply", f.options).actions[0]!;
+  expect(caller.change).toBe("add");
+  const paths = resolveHostPaths({ home: f.home, env: f.env, hosts: ["claude"], redirectManagedProfiles: false });
+  const suite = applyEntry(planEntry({ host: "claude", paths, name: "ares", owner: "asuite", entry: { command: "synthetic-suite-launcher" } }), { receiptDir: paths.suiteReceipts! });
+  const target = join(f.home, "suite-receipt.json");
+  if (code === "invalid-receipt") {
+    fs.renameSync(suite.receipt, target);
+    fs.symlinkSync(target, suite.receipt);
+  }
+  const files = [caller.file, caller.receipt, suite.receipt];
+  const before = files.map(file => fs.readFileSync(file));
+  const options = code === "relative-override" ? { ...f.options, env: { ...f.env, AGENT_SUITE_HOME: "relative" } } : f.options;
+  const undone = runSetup("claude", "undo", options);
+  const reason = { "suite-managed": "run asuite sync", "relative-override": "supply an absolute directory", "invalid-receipt": "check the suite receipt" }[code];
+  expect(undone).toMatchObject({ applied: false, actions: [{ change: "refused", code, reason: expect.stringContaining(reason) }] });
+  expect(undone.actions[0]?.reason).not.toContain("restore its setup receipt");
+  expect(files.map(file => fs.readFileSync(file))).toEqual(before);
+  if (code === "invalid-receipt") expect(fs.readlinkSync(suite.receipt)).toBe(target);
+});
+
 test("TOML quoted headers, env subtables, comments and unrelated bytes survive apply/undo", () => {
   const f = fixture(), file = join(f.home, ".codex", "config.toml"); fs.mkdirSync(join(f.home, ".codex"));
   const prior = '# owned\r\n["mcp_servers" . \'ares\'] # comment\r\ncommand = "old"\r\nargs = ["old"]\r\n[mcp_servers.ares.env]\r\nSYNTHETIC = "kept"\r\n';
