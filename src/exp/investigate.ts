@@ -4,14 +4,14 @@ import { foldIdeas } from "./ideas.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { assertWritable, commit, openStudy, plain, readLedger, readTextBounded, requireExperiment, sha256, type Actor, type LedgerEvent } from "../study.ts";
-import { listAttempts, type Attempt, type AttemptStatus } from "./attempts.ts";
+import { attemptEligible, listAttempts, type Attempt, type AttemptStatus } from "./attempts.ts";
 import { protocolHash, readProtocol } from "./protocol.ts";
 import { evaluateSelectionConstraints, observedMetric, readSelection, sampleMean, selectionHash, type ConstraintResult } from "./selection.ts";
 import { readBoundCalibration } from "./calibrate.ts";
 
 export const INVESTIGATE_BYTES = 1_048_576;
 export type NoWinner = "no-baseline" | "baseline-seeds" | "no-candidate" | "below-margin" | "tie" | "constraints";
-type Exclusion = "other-protocol" | "before-selection" | "missing-start-event" | "undeclared-seed" | "later-success" | "reserved-seed";
+type Exclusion = "other-protocol" | "before-selection" | "missing-start-event" | "undeclared-seed" | "later-success" | "reserved-seed" | "attestation-required";
 export interface Sample { seed: number; attempt: string; value: number }
 export interface CommitResult extends Omit<ConstraintResult, "reason"> {
   commit: string; idea?: string; attempts: Record<AttemptStatus, string[]>; perSeed: Sample[];
@@ -103,6 +103,7 @@ export function calculate(input: InvestigationInputs): InvestigateResult {
     }
     if (!protocol.seeds.includes(attempt.seed)) reasons.push("undeclared-seed");
     if (reserved.includes(attempt.seed)) reasons.push("reserved-seed");
+    if (!attemptEligible(attempt)) reasons.push("attestation-required");
     if (!reasons.length && attempt.status === "succeeded") {
       if (row.perSeed.some(s => s.seed === attempt.seed)) reasons.push("later-success");
       else row.perSeed.push({ seed: attempt.seed, attempt: attempt.id, value: metricValue(attempt, metric) });

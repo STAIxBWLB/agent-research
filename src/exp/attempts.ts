@@ -1,3 +1,4 @@
+import { parseAttemptReceipt, readRunnerDocument, readRunners, RUNNER_RECEIPT_BYTES, validateHubAttempt, verifyAttemptReceipt, type AttemptReceiptV1, type HubAttempt } from "./runner-attestation.ts";
 import { prepareStageReuse } from "./reuse-admission.ts";
 import { executionView, materializePipeline, sealPipeline, pipelinePaths, pipelineInputRoot, type PipelineState, type AttemptReuseState } from "./pipeline.ts";
 import { retainedOperation, RetentionError } from "./retention.ts";
@@ -10,7 +11,7 @@ import { hostname } from "node:os";
 import { join, posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { boundedText, commit, openStudy, plain, readJsonFile, readTextBounded, requireExperiment, requireGate, sha256, withLock, StudyLockBusyError, type Actor, type PendingEvent } from "../study.ts";
+import { boundedText, commit, gateState, openStudy, plain, readJsonFile, readLedger, readTextBounded, requireExperiment, requireGate, sha256, withLock, StudyLockBusyError, type Actor, type PendingEvent } from "../study.ts";
 import { canonical, designBinding, sameProtocolInputs, frozenProtocol, validateStoredProtocol, protocolHash, readProtocol, readDesign, type Protocol } from "./protocol.ts";
 import { buildContainerArgs, dotRemoteGpus, probeGpuAdmission, gpuDeferred, GpuAdmissionDeferred, validateGpuDevices, validateContainerInputSources, executionPathsOverlap, verifyExecutorInputs, InputVerificationError, checkExecutorInputs, stageContainerName, readExecutor, runOnExecutor, shellQuote, spawnRunner, startWatchdog, type ContainerPaths, type GpuEnvironment, type Executor, type ProcessRunner, type Stage } from "./executor.ts";
 import { resolveSnapshot, transferSnapshot, transferTask } from "./snapshot.ts";
@@ -24,14 +25,24 @@ export interface Attempt {
   v: 1 | 2 | 3; pipeline?: PipelineState; reuse?: AttemptReuseState; freshRequest?: { reuse: "off" | "eligible"; forceFresh: boolean }; id: string; studyId: string; run: string; protocolHash: string; sealBinding: string; commit: string; treeId: string; snapshotSha256?: string; seed: number; label: string; retryOf?: string;
   executor: Executor; protocol: Protocol; paths: ContainerPaths; status: AttemptStatus; stage: Stage; reason?: string; cause?: StartCause; error?: string; startedAt: string; endedAt?: string;
   stages: Partial<Record<Stage, AttemptStage>>; metrics: Evaluation["metrics"]; outputs: Evaluation["outputs"];
-  sealing: { separateContainers: boolean; evaluatorReadOnly: boolean; candidateHasNoEvaluator: boolean; verifiedBy: "ares-observed" };
+  sealing: { separateContainers: boolean; evaluatorReadOnly: boolean; candidateHasNoEvaluator: boolean; verifiedBy: "ares-observed" | "runner-attested" };
+  hubAttempt?: HubAttempt;
+  attestation?: RunnerAttestation;
+  attestationRefusal?: string;
   launching?: { pid: number; host: string; token: string; claimedAt: string; expiresAt: string };
   verifiedInputs?: Record<string, string>;
   gpuDevices?: string[];
   pendingAutoApproval?: string;
   finalBinding?: string; finalWinner?: string; pendingFinalApproval?: string;
 }
-export interface AttemptOptions { repo: string; commit: string; seed?: number; run?: string; label?: string; retry?: string; detach?: boolean; expectedId?: string; reuse?: "off" | "eligible"; forceFresh?: boolean }
+export interface RunnerAttestation {
+  provenance: "runner-attested"; receiptId: string; receiptSha256: string; keyHash: string; sealed: boolean;
+  receipt: AttemptReceiptV1; signature: string; publicKey: string;
+}
+export function attemptEligible(attempt: Attempt): boolean {
+  return attempt.executor.requireAttestation !== true || attempt.attestation !== undefined;
+}
+export interface AttemptOptions { hubAttempt?: HubAttempt; repo: string; commit: string; seed?: number; run?: string; label?: string; retry?: string; detach?: boolean; expectedId?: string; reuse?: "off" | "eligible"; forceFresh?: boolean }
 /** collectEvaluation is T4's validating adapter; T3 does not parse or validate metric schemas. */
 export interface AttemptContext { actor: Actor; runner?: ProcessRunner; env?: GpuEnvironment; now?: () => number; sleep?: (ms: number) => Promise<void>; collectEvaluation?: (attempt: Attempt, runner: ProcessRunner) => Promise<Evaluation>; collectStageEvidence?: (attempt: Attempt, stage: Stage, runner: ProcessRunner) => Promise<StageEvidence> }
 export const ATTEMPT_BYTES = 1024 * 1024;
@@ -158,6 +169,22 @@ export function validateAttemptRecord(raw: unknown, run: string, wanted: string)
     if (!plain(raw.protocol.limits)) throw new Error("attempt GPU: limits missing; restore the frozen attempt record before retrying");
     validateGpuDevices(raw.gpuDevices, raw.protocol.limits.gpus as number);
   }
+  if (raw.hubAttempt !== undefined) validateHubAttempt(raw.hubAttempt);
+  if (raw.attestation !== undefined) {
+    const stored = raw.attestation;
+    const invalid = () => new Error("attempt attestation: malformed stored receipt; restore the last valid attempt record before reconciling");
+    if (!plain(stored) || stored.provenance !== "runner-attested" || typeof stored.sealed !== "boolean" ||
+      typeof stored.signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(stored.signature) ||
+      typeof stored.publicKey !== "string" || !/^[A-Za-z0-9+/]{59}=$/.test(stored.publicKey) ||
+      typeof stored.receiptSha256 !== "string" || !/^[0-9a-f]{64}$/.test(stored.receiptSha256) ||
+      stored.keyHash !== sha256(Buffer.from(stored.publicKey, "base64"))) throw invalid();
+    const signed = parseAttemptReceipt(stored.receipt);
+    if (signed.receiptId !== stored.receiptId || !plain(raw.hubAttempt) ||
+      signed.projectId !== raw.hubAttempt.projectId || signed.attemptId !== raw.hubAttempt.attemptId ||
+      signed.protocolHash !== raw.hubAttempt.protocolHash) throw invalid();
+  }
+  if (raw.attestationRefusal !== undefined && (typeof raw.attestationRefusal !== "string" || raw.attestationRefusal.length > 512))
+    throw new Error("attempt attestation: malformed refusal; restore the last valid attempt record before reconciling");
   if (raw.cause !== undefined && !START_CAUSES.includes(raw.cause as StartCause)) throw new Error("attempt start cause: unknown class; use an ares version that supports this record, keeping the original file unchanged");
   return raw as unknown as Attempt;
 }
@@ -196,6 +223,18 @@ export function showAttempt(dirArg: string, attemptId: string): Attempt {
   const dir = studyDir(dirArg), found = load(dir).find(a => a.id === id(attemptId));
   if (!found) throw new Error("attempt: not found; choose an id from ares attempt list");
   return found;
+}
+/** Current trust status is a read-time projection; verification history stays unchanged. */
+export function attemptAttestationStatus(dirArg: string, attempt: Attempt): "active" | "revoked" | "replaced" | "unavailable" {
+  if (!attempt.attestation) return "unavailable";
+  try {
+    const runners = readRunners(studyDir(dirArg));
+    const name = attempt.attestation.receipt.runner;
+    if (!runners || !Object.hasOwn(runners, name)) return "unavailable";
+    const runner = runners[name]!;
+    if (runner.revoked) return "revoked";
+    return sha256(Buffer.from(runner.publicKey, "base64")) === attempt.attestation.keyHash ? "active" : "replaced";
+  } catch { return "unavailable"; }
 }
 function save(dir: string, attempt: Attempt, ctx: AttemptContext, event: string, approvals: PendingEvent[] = []): void {
   if (attempt.pipeline && attempt.status === "running" && Buffer.byteLength(JSON.stringify(attempt, null, 2) + "\n") > ATTEMPT_BYTES - 1024) throw new EvidenceError("artifact-limit", "pipeline: reserve terminal receipt capacity within the 1 MiB attempt record");
@@ -685,6 +724,9 @@ async function captureStage(dir: string, attempt: Attempt, ctx: AttemptContext, 
 }
 
 function existingReuseControls(attempt: Attempt, options: AttemptOptions): Attempt {
+  if (canonical(attempt.hubAttempt ?? null) !== canonical(options.hubAttempt ?? null))
+    throw new Error("attempt: existing identity has a different hub attempt binding; resend the original binding or use --retry");
+
   const recordedMode = attempt.v === 3 ? attempt.reuse!.mode : attempt.freshRequest?.reuse ?? "off", recordedForceFresh = attempt.v === 3 ? attempt.reuse!.forceFresh : attempt.freshRequest?.forceFresh ?? false;
   if ((options.reuse ?? "off") !== recordedMode || (options.forceFresh ?? false) !== recordedForceFresh) throw new Error(`attempt: existing identity recorded reuse=${recordedMode}, forceFresh=${recordedForceFresh}; resend those controls or use --retry ${attempt.id} for an explicit new attempt`);
   return attempt;
@@ -692,6 +734,7 @@ function existingReuseControls(attempt: Attempt, options: AttemptOptions): Attem
 export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: AttemptContext): Promise<Attempt> {
   if (options.reuse !== undefined && options.reuse !== "off" && options.reuse !== "eligible") throw new Error("reuse: choose off or eligible; select --reuse off|eligible (MCP reuse) and retry");
   if (options.forceFresh !== undefined && typeof options.forceFresh !== "boolean") throw new Error("force-fresh: boolean required; set forceFresh to true/false or use the CLI --force-fresh flag, then retry");
+  const hubAttempt = options.hubAttempt === undefined ? undefined : validateHubAttempt(options.hubAttempt);
   const controlCtx = ctx;
   const cleanupRunner = ctx.runner ?? spawnRunner;
   const dir = studyDir(dirArg), { study } = openStudy(dir);
@@ -776,7 +819,7 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
     if (definition.v === 2) { await retainedOperation(executor, { op: "reserve", studyId: study.id, attemptId: wanted, ...(executor.retentionCapBytes === undefined ? {} : { capBytes: executor.retentionCapBytes }) }, cleanupRunner); reserved = true; }
     const root = posix.join(executor.workdir, study.id, wanted);
     const controlled = definition.v === 2 && (options.reuse === "eligible" || options.forceFresh === true);
-    const record: Attempt = { v: controlled ? 3 : definition.v, ...(definition.v === 1 && (options.reuse !== undefined || options.forceFresh !== undefined) ? { freshRequest: { reuse: options.reuse ?? "off", forceFresh: options.forceFresh ?? false } } : {}), ...(controlled ? { reuse: { mode: options.reuse ?? "off", forceFresh: options.forceFresh ?? false, stages: {}, verificationMs: 0, materializationMs: 0, failureMs: 0 } } : {}), ...(definition.v === 2 ? { pipeline: { definition, index: 0, completed: [], inputHashes: {}, taskTreeHash: frozen.treeHash } } : {}), id: wanted, studyId: study.id, run, protocolHash: hash, sealBinding: binding!, ...snapshot, seed, label, ...(options.retry ? { retryOf: options.retry } : {}), executor, ...(gpuDevices ? { gpuDevices } : {}), protocol: frozenProtocol(protocol), ...(verifiedInputs !== undefined ? { verifiedInputs } : {}), paths: { snapshot: posix.join(root, "snapshot"), output: posix.join(root, "output"), evaluator: posix.join(root, "task", "evaluator"), result: posix.join(root, "result") }, status: "running", stage: "candidate", startedAt: at(ctx), stages: {}, metrics: [], outputs: [], sealing: { separateContainers: false, evaluatorReadOnly: false, candidateHasNoEvaluator: false, verifiedBy: "ares-observed" }, launching: owner(ctx) };
+    const record: Attempt = { v: controlled ? 3 : definition.v, ...(hubAttempt ? { hubAttempt } : {}), ...(definition.v === 1 && (options.reuse !== undefined || options.forceFresh !== undefined) ? { freshRequest: { reuse: options.reuse ?? "off", forceFresh: options.forceFresh ?? false } } : {}), ...(controlled ? { reuse: { mode: options.reuse ?? "off", forceFresh: options.forceFresh ?? false, stages: {}, verificationMs: 0, materializationMs: 0, failureMs: 0 } } : {}), ...(definition.v === 2 ? { pipeline: { definition, index: 0, completed: [], inputHashes: {}, taskTreeHash: frozen.treeHash } } : {}), id: wanted, studyId: study.id, run, protocolHash: hash, sealBinding: binding!, ...snapshot, seed, label, ...(options.retry ? { retryOf: options.retry } : {}), executor, ...(gpuDevices ? { gpuDevices } : {}), protocol: frozenProtocol(protocol), ...(verifiedInputs !== undefined ? { verifiedInputs } : {}), paths: { snapshot: posix.join(root, "snapshot"), output: posix.join(root, "output"), evaluator: posix.join(root, "task", "evaluator"), result: posix.join(root, "result") }, status: "running", stage: "candidate", startedAt: at(ctx), stages: {}, metrics: [], outputs: [], sealing: { separateContainers: false, evaluatorReadOnly: false, candidateHasNoEvaluator: false, verifiedBy: "ares-observed" }, launching: owner(ctx) };
     if (record.pipeline) record.paths = pipelinePaths(record);
     if (approval.length) record.pendingAutoApproval = binding!;
     if (finalAuthorization) { record.finalBinding = finalAuthorization.binding; record.finalWinner = finalAuthorization.winner; if (finalAuthorization.auto) record.pendingFinalApproval = finalAuthorization.binding; }
@@ -1048,8 +1091,91 @@ export async function reconcileAttempts(dirArg: string, ctx: AttemptContext): Pr
       } catch (writeError) { if (!(writeError instanceof StudyLockBusyError)) throw writeError; }
     }
   }
+  const terminal = load(dir).filter(attempt => attempt.status !== "running" && (attempt.hubAttempt || attempt.executor.requireAttestation));
+  if (terminal.length) {
+    await withControl(dir, async () => {
+      for (const attempt of terminal) {
+        let event: string | undefined;
+        const refreshed = await update(dir, attempt.id, ctx, current => {
+          event = reconcileRunnerReceipt(dir, current);
+          return event;
+        });
+        if (event) {
+          const index = changed.findIndex(previous => previous.id === refreshed.id);
+          if (index === -1) changed.push(refreshed);
+          else changed[index] = refreshed;
+        }
+      }
+    });
+  }
   await reconcileRetentionReservations(dir, ctx);
   return changed;
+}
+function checkRunnerObservation(attempt: Attempt, receipt: AttemptReceiptV1): void {
+  const mismatch = (field: string): never => { throw new Error(`receipt.${field}: does not match the ares-observed attempt`); };
+  if (receipt.codeCommit !== undefined && receipt.codeCommit !== attempt.commit) mismatch("codeCommit");
+  if (receipt.containers !== undefined) {
+    const candidateStages = attempt.pipeline ? attempt.pipeline.completed.filter(stage => !stage.reuse).map(stage => stage.record) : [];
+    const currentCandidate = !attempt.pipeline || attempt.stage === "candidate" ? attempt.stages.candidate : undefined;
+    const candidateIds = new Set([...candidateStages, currentCandidate].flatMap(stage => stage?.containerId ? [stage.containerId] : []));
+    const evaluator = attempt.stages.evaluator?.containerId;
+    const observed = new Set([...candidateIds].map(id => `candidate:${id}`));
+    if (evaluator) observed.add(`evaluator:${evaluator}`);
+    const signed = new Set(receipt.containers.map(container => `${container.role}:${container.id}`));
+    if (signed.size !== observed.size || [...signed].some(value => !observed.has(value))) mismatch("containers");
+  }
+  if (receipt.metricsFile !== undefined && receipt.metricsFile.sha256 !== attempt.outputs.find(output => output.path === posix.join(attempt.paths.result, "metrics.json"))?.sha256) mismatch("metricsFile");
+  if (receipt.exitStatus !== undefined && receipt.exitStatus !== attempt.stages.evaluator?.exitCode) mismatch("exitStatus");
+}
+
+function reconcileRunnerReceipt(dir: string, attempt: Attempt): string | undefined {
+  const refuse = (reason: string) => {
+    if (attempt.attestation || attempt.attestationRefusal === reason) return undefined;
+    attempt.attestationRefusal = reason;
+    return "attempt.attestation.refused";
+  };
+  let bytes: string;
+  try {
+    bytes = readTextBounded(join(posix.dirname(attempt.paths.snapshot), "runner-receipt.json"), RUNNER_RECEIPT_BYTES, { noFollow: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return attempt.executor.requireAttestation && !attempt.attestation ? refuse("receipt: missing; relay runner-receipt.json and reconcile again") : undefined;
+    }
+    return refuse("receipt: unreadable or oversized; relay a bounded regular runner-receipt.json and reconcile again");
+  }
+  let raw: unknown;
+  try { raw = JSON.parse(bytes); }
+  catch { return refuse("receipt: invalid JSON; relay a valid runner-receipt.json and reconcile again"); }
+  if (!plain(raw) || Object.keys(raw).length !== 2 || !Object.hasOwn(raw, "receipt") || !Object.hasOwn(raw, "signature"))
+    return refuse("receipt: expected receipt and signature only; relay a v1 runner-receipt.json");
+  try {
+    const receipt = parseAttemptReceipt(raw.receipt);
+    const known = load(dir).find(record => record.attestation?.receiptId === receipt.receiptId);
+    if (known?.attestation) {
+      if (known.attestation.signature !== raw.signature || canonical(known.attestation.receipt) !== canonical(receipt)) return refuse("receipt.receiptId: already recorded with different signed content; relay the original receipt");
+      if (known.id !== attempt.id) return refuse("receipt.attemptId: attempt or protocol identity mismatch");
+      return undefined;
+    }
+    if (attempt.attestation) return refuse("receipt.receiptId: attempt already has a different receipt; relay the original receipt");
+    const trust = readRunnerDocument(dir);
+    if (gateState("runners", readLedger(dir), () => trust?.binding).state !== "approved")
+      return refuse("receipt: runners gate is not approved; set and approve the trust root, then reconcile again");
+    const declared = attempt.hubAttempt;
+    const result = verifyAttemptReceipt(receipt, raw.signature, {
+      runners: trust?.registry ?? {}, projectId: declared?.projectId ?? receipt.projectId,
+      attempt: declared && { id: declared.attemptId, projectId: declared.projectId, protocolHash: declared.protocolHash, codeCommit: attempt.commit },
+    });
+    checkRunnerObservation(attempt, result.receipt);
+    const receiptSha256 = sha256(canonical({ receipt, signature: raw.signature }));
+    attempt.attestation = { ...result, receipt: JSON.parse(canonical(result.receipt)) as AttemptReceiptV1, receiptId: receipt.receiptId, receiptSha256, signature: raw.signature as string };
+    if (result.sealed) attempt.sealing.verifiedBy = "runner-attested";
+    delete attempt.attestationRefusal;
+    return "attempt.attested";
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    const reason = /^(receipt[.:]|research\.runners|runners:)/.test(message) ? message : "receipt: attempt or study ledger could not be read; inspect the attempt and gate list, then reconcile again";
+    return refuse(reason);
+  }
 }
 /** Explicit reconciliation only frees a hold after the executor confirms no owned live container. */
 async function reconcileRetentionReservations(dir: string, ctx: AttemptContext): Promise<void> {

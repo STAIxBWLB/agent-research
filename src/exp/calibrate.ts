@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { commit, openStudy, plain, readLedger, readTextBounded, requireExperiment, sha256, type Actor } from "../study.ts";
-import { listAttempts, type Attempt } from "./attempts.ts";
+import { attemptEligible, listAttempts, type Attempt } from "./attempts.ts";
 import { readFinalSeeds } from "./final.ts";
 import { protocolHash, readProtocol, type ProtocolDefinition } from "./protocol.ts";
 import { observedMetric, readSelection, type Selection } from "./selection.ts";
@@ -72,7 +72,7 @@ export function calibrateSelection(dirArg: string, options: CalibrationOptions, 
   if (other === rule.baseline.commit) invalid("null commit must differ from the baseline commit");
   const hash = protocolHash(protocol), metric = protocol.metrics.find(entry => entry.name === rule.metric)!;
   const reserved = new Set(readFinalSeeds(dir, protocol)?.seeds), seeds = new Set(protocol.seeds);
-  const attempts = listAttempts(dir, { run, status: "succeeded" }).attempts;
+  const attempts = listAttempts(dir, { run, status: "succeeded" }).attempts.filter(attemptEligible);
   const events = readLedger(dir);
   const byId = new Map(attempts.map(attempt => [attempt.id, attempt]));
   const started = new Set<string>();

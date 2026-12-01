@@ -177,7 +177,7 @@ const PREVIEWS = new Set(["archive", "retention prune", "lit card export", "lit 
 const COMPLETED: Readonly<Record<string, string>> = {
   init: "Created the study", scope: "Saved the study scope", protocol: "Saved the experiment protocol",
   selection: "Saved the selection rule", "selection calibrate": "Recorded the calibration recommendation", "idea categories": "Saved the idea categories",
-  "autonomy set": "Saved the autonomy policy", "executor set": "Saved the executor",
+  "autonomy set": "Saved the autonomy policy", "executor set": "Saved the executor", "runners set": "Saved the runner trust root",
   "gate approve": "Approved the gate", "gate reject": "Rejected the gate",
   "lit search": "Recorded the literature search", "lit screen": "Recorded the screening decision",
   "lit verify": "Checked the selected identifiers", "lit card": "Saved the extraction card", "lit bib": "Built the verified bibliography",
@@ -243,6 +243,10 @@ function renderView(report: Report, command: string, result: unknown, context: O
         [text(row.id), text(row.run), text(row.seed), stateCell(report, text(row.status)), relativeTime(row.startedAt, context.now)]), 1);
     } else {
       report.section("Attempt").kv([["ID", value.id], ["Run", value.run], ["Seed", value.seed], ["State", value.status], ["Started", relativeTime(value.startedAt, context.now)]]);
+      if (value.attestationKeyStatus !== undefined) {
+        report.section("Runner receipt").kv([["Key", value.attestationKeyStatus], ["Eligible", value.eligible === true ? "yes" : "no"]]);
+        if (value.attestationRefusal !== undefined) report.bullet("warn", text(value.attestationRefusal));
+      }
       const metrics = array(value.metrics).map(record);
       if (metrics.length) report.section("Metrics").kv(metrics.map(metric => [text(metric.name), `${text(metric.value)} ${text(metric.unit)}`.trimEnd()]));
     }
@@ -367,6 +371,7 @@ export function renderResult(command: string, result: unknown, code: number, col
     if (command === "selection calibrate") report.section("Recommendation").kv([
       ["Method", value.method], ["Minimum delta", value.recommendedMinDelta], ["Receipt SHA-256", value.sha256],
     ]);
+    if (command === "runners set" && value.state === "pending" && context.values.dir) report.next(commandLine(["gate", "approve", context.values.dir, "runners"]));
     if (context.values.dir && NEXT[command] && !(slides && command === "paper build")) report.next(commandLine([...NEXT[command], context.values.dir]));
     const warnings = array(value.warnings);
     if (warnings.length) {
@@ -404,7 +409,7 @@ const HELP_GROUPS = [
   ["Literature", "lit", "watch"],
   ["Gates", "gate", "autonomy"],
   ["Plan", "plan", "run"],
-  ["Experiments", "protocol", "executor", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage"],
+  ["Experiments", "protocol", "executor", "runners", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage"],
   ["Harness and experience", "harness", "experience"],
   ["Memory", "archive", "lesson", "lessons", "skill"],
   ["Paper and review", "paper", "renderer", "review", "cite"],

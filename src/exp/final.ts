@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { commit, onlyKeys, openStudy, plain, readTextBounded, requireExperiment, sha256, assertWritable, gateState, readLedger, requireGate, type Actor, type LedgerEvent } from "../study.ts";
 import { readDesign, readProtocol, type ProtocolDefinition as Protocol } from "./protocol.ts";
-import { listAttempts, type Attempt, type AttemptStatus } from "./attempts.ts";
+import { attemptEligible, listAttempts, type Attempt, type AttemptStatus } from "./attempts.ts";
 import { ablateResultPath, ABLATE_BYTES, foldAblations, readClosedAblate } from "./ablate.ts";
 import { INVESTIGATE_BYTES, investigateResultPath, metricValue, pairSamples, readClosedInvestigation, type PairedSamples, type Sample } from "./investigate.ts";
 import { evaluateSelectionConstraints, readSelection, type ConstraintResult } from "./selection.ts";
@@ -147,10 +147,10 @@ function calculateFinal(input: ReturnType<typeof requireFinalInputs>): FinalResu
   }
   if (!changedWinner) for (const commit of [input.winner, input.baseline]) for (const seed of input.final.seeds) if (!chosen.has(`${commit}:${seed}`)) finalError(`missing decisive attempt for commit ${commit} seed ${seed}; finish every reserved winner/baseline pair`);
   const decisive = rows.filter(a => a.decisive), firstFailure = decisive.find(a => a.status !== "succeeded");
-  let reason: string | undefined = changedWinner ? "winner-changed" : [...chosen.values()].some(a => a.protocolHash !== input.investigate.result.protocolHash) ? "protocol-changed" : firstFailure?.status;
+  let reason: string | undefined = changedWinner ? "winner-changed" : [...chosen.values()].some(a => a.protocolHash !== input.investigate.result.protocolHash) ? "protocol-changed" : firstFailure?.status ?? ([...chosen.values()].some(attempt => !attemptEligible(attempt)) ? "attestation-required" : undefined);
   const samples = (commit: string): Sample[] => input.final.seeds.flatMap(seed => {
     const a = chosen.get(`${commit}:${seed}`);
-    if (!a || a.status !== "succeeded" || a.protocolHash !== input.investigate.result.protocolHash) return [];
+    if (!a || a.status !== "succeeded" || !attemptEligible(a) || a.protocolHash !== input.investigate.result.protocolHash) return [];
     return [{ seed, attempt: a.id, value: metricValue(a, input.investigate.result.metric) }];
   });
   const paired = pairSamples(samples(input.winner), samples(input.baseline), input.investigate.result.metric.direction, input.winner);

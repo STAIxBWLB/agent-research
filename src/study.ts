@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 
 export type Mode = "survey" | "experiment";
-export type GateName = "scope" | "screen" | "design" | "final" | "review" | `plan:${string}` | `accept:${AcceptArtifact}` | `harness:${string}`;
+export type GateName = "scope" | "screen" | "design" | "final" | "review" | "runners" | `plan:${string}` | `accept:${AcceptArtifact}` | `harness:${string}`;
 export const GATES: readonly GateName[] = ["scope", "screen", "design", "final", "review"];
 export const HARNESS_GATE_ID_BYTES = 64;
 export function isHarnessGate(value: unknown): value is `harness:${string}` {
@@ -285,7 +285,7 @@ export function gateState(gate: GateName, events: LedgerEvent[], binder: Binder)
 
 export function decideGate(dir: string, gate: GateName, decision: "approve" | "reject", actor: Actor, binder: Binder, reason?: string): GateState {
   if (gate.startsWith("harness:")) {if (!isHarnessGate(gate)) invalidHarnessGate(); requireExperiment(openStudy(dir).study);}
-  if (!GATES.includes(gate) && !ACCEPT_ARTIFACTS.some(artifact => gate === `accept:${artifact}`) && !gate.startsWith("plan:") && !isHarnessGate(gate)) throw new Error(`unknown gate: ${gate}; run ares gate list to select a gate`);
+  if (gate !== "runners" && !GATES.includes(gate) && !ACCEPT_ARTIFACTS.some(artifact => gate === `accept:${artifact}`) && !gate.startsWith("plan:") && !isHarnessGate(gate)) throw new Error(`unknown gate: ${gate}; run ares gate list to select a gate`);
   const before = gateState(gate, readLedger(dir), binder);
   if (before.state === "none" && gate.startsWith("accept:")) throw new Error(`gate ${gate}: no current copilot draft; inspect ares autonomy show, create the phase artifact, then use ares gate list and ares gate approve <dir> ${gate}`);
   if (before.state === "none" && isHarnessGate(gate)) throw new Error(`gate ${gate}: nothing to decide yet; run ares harness show / ares harness set to create the round, then run ares gate list`);
@@ -301,6 +301,11 @@ export function decideGate(dir: string, gate: GateName, decision: "approve" | "r
  * changes a gate.
  */
 export function requireGate(dir: string, study: Study, gate: GateName, binder: Binder, guardedPhase?: Phase): PendingEvent[] {
+  if (gate === "runners") {
+    requireExperiment(study);
+    if (gateState(gate, readLedger(dir), binder).state === "approved") return [];
+    throw new Error("gate runners: approve the current trust root explicitly with ares gate approve <dir> runners");
+  }
   if (gate.startsWith("harness:") && !isHarnessGate(gate)) invalidHarnessGate();
   if (gate === "design" || gate === "final" || isHarnessGate(gate)) requireExperiment(study);
   const state = gateState(gate, readLedger(dir), binder);
