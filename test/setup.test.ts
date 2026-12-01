@@ -2,7 +2,7 @@ import { expect, test, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SETUP_CONFIG_BYTES } from "@staix/agent-hosts";
+import { applyEntry, planEntry, resolveHostPaths, SETUP_CONFIG_BYTES } from "@staix/agent-hosts";
 import { runSetup } from "../src/setup.ts";
 import { run } from "../src/cli.ts";
 import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
@@ -60,6 +60,37 @@ test("config directory overrides and workspace-local agy stay inside the fake ho
   const f = fixture(), env = { ...f.env, CLAUDE_CONFIG_DIR: join(f.home, "claude-profile"), CODEX_HOME: join(f.home, "codex-profile"), KIMI_CODE_HOME: join(f.home, "kimi-profile"), PI_CODING_AGENT_DIR: join(f.home, "pi-profile"), QWEN_HOME: join(f.home, "qwen-profile"), JCODE_HOME: join(f.home, "jcode-profile") };
   const all = runSetup("all", "apply", { env, cwd: f.cwd }); expect(all.actions[0]!.file).toBe(join(env.CLAUDE_CONFIG_DIR, ".claude.json"));
   const agy = runSetup("agy", "apply", { env, cwd: f.cwd }); expect(agy.actions[0]!.file).toBe(join(f.cwd, ".agents", "mcp_config.json")); expect(json(agy.actions[0]!.file).mcpServers.ares).toEqual(agy.entry);
+});
+
+test("Kimi setup uses the literal home override", () => {
+  const f = fixture();
+  for (const override of [" " + join(f.home, "kimi-profile"), "   "]) {
+    const report = runSetup("kimi", "apply", { ...f.options, env: { ...f.env, KIMI_CODE_HOME: override } });
+    expect(report.actions[0]).toMatchObject({ change: "refused", code: "relative-override" });
+    expect(report.applied).toBe(false);
+  }
+  const empty = runSetup("kimi", "dry-run", { ...f.options, env: { ...f.env, KIMI_CODE_HOME: "" } });
+  expect(empty.actions[0]?.file).toBe(join(f.home, ".kimi-code", "mcp.json"));
+  const override = join(f.home, "kimi-profile");
+  const alternate = fs.realpathSync(tempDir());
+  const resolved = resolveHostPaths({ home: alternate, env: { ...f.env, KIMI_CODE_HOME: override }, hosts: ["kimi"] });
+  expect(resolved.paths.kimi).toEqual([join(override, "mcp.json")]);
+});
+
+test("suite-managed entries refuse preview and apply with asuite recovery guidance", () => {
+  const f = fixture();
+  const paths = resolveHostPaths({ home: f.home, env: f.env, hosts: ["claude"], redirectManagedProfiles: false });
+  const plan = planEntry({ host: "claude", paths, name: "ares", owner: "asuite", entry: { command: "synthetic-suite-launcher" } });
+  const receipt = applyEntry(plan, { receiptDir: paths.suiteReceipts! });
+  const config = plan.file!;
+  const before = fs.readFileSync(config), receiptBefore = fs.readFileSync(receipt.receipt);
+  for (const mode of ["dry-run", "apply"] as const) {
+    const report = runSetup("claude", mode, f.options);
+    expect(report.actions[0]).toMatchObject({ change: "refused", code: "suite-managed", reason: expect.stringContaining("run asuite sync") });
+    expect(report.applied).toBe(false);
+  }
+  expect(fs.readFileSync(config)).toEqual(before);
+  expect(fs.readFileSync(receipt.receipt)).toEqual(receiptBefore);
 });
 
 test("TOML quoted headers, env subtables, comments and unrelated bytes survive apply/undo", () => {
