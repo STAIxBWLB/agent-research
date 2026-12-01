@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { version } from "../package.json";
 import { COMMANDS } from "../src/commands-table.ts";
@@ -6,6 +7,7 @@ import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
 import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
 import { serveMcp } from "../src/mcp.ts";
+import { readTextBounded } from "../src/study.ts";
 import { fakeHttp } from "./helpers.ts";
 
 test("manifest CLI and MCP publish the package version, all commands and implemented format versions without I/O", async () => {
@@ -36,6 +38,15 @@ test("manifest CLI and MCP publish the package version, all commands and impleme
   expected.mcp.tools[0]!.name = "changed"; expected.mcp.tools[0]!.readOnly = false; expected.mcp.tools.length = 0;
   expect(ops.manifest().commands.length).toBe(COMMANDS.length); expect(ops.manifest().formats.study).toBe(2);
   expect(ops.manifest().mcp.tools).toEqual(ARES_TOOLS.map(tool => ({ name: tool.name, readOnly: tool.annotations.readOnlyHint === true && tool.annotations.openWorldHint !== true })));
+});
+
+test("manifest names a bounded UTF-8 instruction block without dotfiles markers", () => {
+  const { instructionBlock } = ops.manifest();
+  expect(instructionBlock).toBe("src/instructions.md");
+  const text = readTextBounded(fileURLToPath(new URL(`../${instructionBlock}`, import.meta.url)), 1024 * 1024);
+  expect(text).toStartWith("## Research\n");
+  expect(text).toContain("read ares_playbook first");
+  expect(text).not.toMatch(/<!--\s*dotfiles:/);
 });
 
 test("manifest rejects positional arguments and unsupported options", async () => {

@@ -43,6 +43,7 @@ export interface Manifest {
   v: 1;
   name: "ares";
   version: string;
+  instructionBlock: string;
   commands: { name: string; usage: string }[];
   formats: typeof FORMAT_VERSIONS;
   paperDocuments: PaperDocument[];
@@ -50,5 +51,5 @@ export interface Manifest {
   mcp: { server: "ares"; tools: { name: string; readOnly: boolean }[] };
 }
 export function manifest(): Manifest {
-  return { v: 1, name: "ares", version, commands: COMMANDS.map(({ name, usage }) => ({ name, usage })), formats: { ...FORMAT_VERSIONS }, paperDocuments: [...PAPER_DOCUMENTS], ledgerEvents: [...LEDGER_EVENTS], mcp: { server: "ares", tools: ARES_TOOLS.map(tool => ({ name: tool.name, readOnly: tool.annotations.readOnlyHint === true && tool.annotations.openWorldHint !== true })) } };
+  return { v: 1, name: "ares", version, instructionBlock: "src/instructions.md", commands: COMMANDS.map(({ name, usage }) => ({ name, usage })), formats: { ...FORMAT_VERSIONS }, paperDocuments: [...PAPER_DOCUMENTS], ledgerEvents: [...LEDGER_EVENTS], mcp: { server: "ares", tools: ARES_TOOLS.map(tool => ({ name: tool.name, readOnly: tool.annotations.readOnlyHint === true && tool.annotations.openWorldHint !== true })) } };
 }
