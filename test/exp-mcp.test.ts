@@ -126,8 +126,8 @@ test("MCP rejects malformed protocol before mutation and surveys refuse experime
   expect(refused.find(reply => reply.id === 2)!.result.isError).toBe(true);
 });
 
-test("playbook explains experiment gates, executor-only logs, evaluator-only numbers and observed sealing", () => {
-  for (const part of ["--mode experiment", "ares protocol", "ares executor check", "ares gate approve <dir> design", "--label baseline", "--label variant", "ares attempt reconcile", "Totals include failed, cancelled and unknown", "ares attempt logs", "log content stays out of the study", "/result/metrics.json", "ares-observed", "never host-observed or runner-attested"]) expect(PLAYBOOK).toContain(part);
+test("playbook explains experiment gates, executor-only logs, evaluator-only numbers and verified runner sealing", () => {
+  for (const part of ["--mode experiment", "ares protocol", "ares executor check", "ares gate approve <dir> design", "--label baseline", "--label variant", "ares attempt reconcile", "Totals include failed, cancelled and unknown", "ares attempt logs", "log content stays out of the study", "/result/metrics.json", "Sealing is ares-observed by default", "explicitly approve the runners gate", "only valid isolation evidence elevates sealing", "Metrics remain ares-observed"]) expect(PLAYBOOK).toContain(part);
 });
 
 test("MCP protocol envelope accepts a valid protocol near the 64 KiB file bound", async () => {
