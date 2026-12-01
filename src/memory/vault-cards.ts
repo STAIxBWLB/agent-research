@@ -76,8 +76,16 @@ export function createVaultClient(vault: string, cwd: string, runner: ProcessRun
         const head = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(shown.json.content)?.[1];
         // A frontmatter block that does not close within the read bound is refused, never read as "no identifier".
         if (head === undefined) fail(`note ${path} has no complete frontmatter within 64 KiB`);
-        const doi = /^doi:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1]?.toLowerCase(), arxivId = /^arxiv_id:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1]?.replace(/v\d+$/, "");
-        const arxivDoi = doi && /^10\.48550\/arxiv\.(.+)$/.exec(doi)?.[1], citekey = /^citekey:\s*["']?([^"'\s]+)["']?\s*$/m.exec(head)?.[1];
+        // Only a plain or quoted single-line scalar is read; any other YAML form of these keys refuses rather than reads as absent.
+        const scalar = (key: string) => {
+          const lines = head.split("\n").filter(line => new RegExp(`^${key}\\s*:`).test(line));
+          if (!lines.length) return undefined;
+          const value = lines.length === 1 ? /^[a-z_]+\s*:\s*(?:"([^"\s]+)"|'([^'\s]+)'|([A-Za-z0-9]\S*))\s*$/.exec(lines[0]!) : null;
+          if (!value) throw new Error(`vault-mem reference note ${path} has a ${key} value ares cannot read; write it once as a plain single-line value (${key}: <value>), then preview again`);
+          return value[1] ?? value[2] ?? value[3];
+        };
+        const doi = scalar("doi")?.toLowerCase(), arxivId = scalar("arxiv_id")?.replace(/v\d+$/, "");
+        const arxivDoi = doi && /^10\.48550\/arxiv\.(.+)$/.exec(doi)?.[1], citekey = scalar("citekey");
         // A citekey is only a fallback: a note whose own doi/arxiv_id differs from the candidate's is a conflict, never a match.
         const sameCitekey = identifier.matchCitekey === true && !!identifier.citekey && citekey === identifier.citekey;
         const conflicting = (!!doi || !!arxivId) && !(wantDoi && doi === wantDoi) && !(wantArxiv && (arxivId === wantArxiv || arxivDoi === wantArxiv.toLowerCase()));
@@ -333,7 +341,7 @@ async function planRefs(dir: string, vault: string, values: string[], withCards:
   }
   const root = client.root ? await client.root() : null;
   const fingerprint = sha256(JSON.stringify([vault, root, withCards, rows.map(r => [r.id, r.identifier, r.action, r.note, r.noteSha256, r.reference ?? null, r.card?.text ?? null])]));
-  return { rows, fingerprint };
+  return { rows, fingerprint, root };
 }
 const viewOf = (vault: string, fingerprint: string, rows: RefRow[]) => ({ vault, fingerprint, notes: rows.map(r => ({ id: r.id, action: r.action, note: r.note, withCard: r.card !== undefined, ...(r.reference ? { frontmatter: { type: "reference", ...r.reference.extra, source: r.reference.source } } : {}) })) });
 /** Write-free preview: the planned creates and card additions with the fingerprint that confirms them. */
@@ -358,12 +366,14 @@ export async function exportRefs(dirArg: string, vault: string, values: string[]
   if (!create) throw new Error("lit export-refs: this vault client cannot create reference notes; upgrade vault-mem and retry");
   const receiptOf = (notes: { id: string; action: RefAction; note: string; sha256: string; card?: boolean; cardHashUnknown?: boolean }[]): PendingEvent => ({ actor, type: "lit.refs.exported", data: { vault, fingerprint, notes } });
   return withLock(dir, async () => {
-    const { rows, fingerprint: current } = await planRefs(dir, vault, values, withCards, client);
+    const { rows, fingerprint: current, root: registered } = await planRefs(dir, vault, values, withCards, client);
     if (current !== fingerprint) throw new Error("lit export-refs: the vault or the study changed since the preview (stale fingerprint); run ares lit export-refs again without --confirm and confirm its current fingerprint");
     const approval = gate();
     prepareCommit(dir, [], [...approval, receiptOf(rows.map(widestRefEntry))]);
     const written: { id: string; action: RefAction; note: string; sha256: string; card?: boolean; cardHashUnknown?: boolean }[] = [], unlogged: string[] = [];
     let ok = false;
+    // vmem addresses the vault by id, so a re-registration during the confirm would move later writes; each write re-checks it.
+    const sameVault = async () => { if (client.root && await client.root() !== registered) throw new Error(`lit export-refs: vault ${vault} was registered to another directory during the export; check vmem vaults list, then preview again`); };
     try {
       for (const row of rows) {
         if (row.action === "none") continue;
@@ -371,6 +381,7 @@ export async function exportRefs(dirArg: string, vault: string, values: string[]
         if (row.action === "create") {
           // The study lock does not cover the vault: re-check just before creating, so another writer's note is not duplicated.
           if ((await client.findReference({ ...row.identifier, matchCitekey: true })).length) throw new Error(`lit export-refs: a reference note for ${row.id} appeared in vault ${vault} during the export; preview again`);
+          await sameVault();
           const made = await create(row.reference!);
           ({ path: note, sha256: hash } = made);
           if (made.logFailed) unlogged.push(note);
@@ -381,6 +392,7 @@ export async function exportRefs(dirArg: string, vault: string, values: string[]
           const read = await client.readCard(note);
           if (read.hash !== hash || read.block !== undefined) throw new Error(`lit export-refs: reference note ${note} changed during the export; inspect it, then preview again`);
           // The append's own write result carries the post-write hash; it is receipted before any further vault call.
+          await sameVault();
           const appended = await client.appendCard(note, read.hash, "```json\n" + row.card.text + "\n```"), reported = appended.sha256, entry = written.find(item => item.id === row.id);
           if (appended.logFailed && !unlogged.includes(note)) unlogged.push(note);
           const record = { sha256: reported ?? read.hash, card: true, ...(reported ? {} : { cardHashUnknown: true }) };

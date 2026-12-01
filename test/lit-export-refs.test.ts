@@ -317,3 +317,23 @@ test("paired review: provenance is a vmem-valid source string, a full search pag
   expect(sources).toHaveLength(1);
   expect(sources[0]).toMatch(/^ares:study\/[a-f0-9]{64}\/candidate\/[a-f0-9]{64}$/);
 });
+
+test("codex review: unreadable YAML forms of doi, arxiv_id or citekey refuse; a re-registration during confirm stops before the write; the manifest lists lit.refs.exported", async () => {
+  const s = await study();
+  expect(ops.manifest().ledgerEvents).toContain("lit.refs.exported");
+  for (const head of ["doi: >-\n  10.9999/other", "doi: 10.9999/other # comment", "doi: &a 10.9999/other", "doi: 10.1/a\ndoi: 10.9999/other"]) {
+    const vault = fakeVault({ "odd.md": `---\ntype: reference\n${head}\ncitekey: verified2026\n---\n\n# Odd\n` });
+    await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...s.ctx, runner: vault.runner })).rejects.toThrow(/odd\.md has a doi value ares cannot read; write it once as a plain single-line value/);
+  }
+  for (const head of ["doi: '10.1234/synthetic.export'", "doi: \"10.1234/synthetic.export\"", "doi:   10.1234/synthetic.export   "]) {
+    const vault = fakeVault({ "quoted.md": `---\ntype: reference\n${head}\n---\n\n# Quoted 10.1234/synthetic.export\n` });
+    const plan = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, { ...s.ctx, runner: vault.runner }) as { notes: { note: string; action: string }[] };
+    expect(plan.notes).toMatchObject([{ note: "quoted.md", action: "none" }]);
+  }
+  const registry = { root: "/synthetic/vault" }, vault = fakeVault({}, registry), ctx = { ...s.ctx, runner: vault.runner };
+  const preview = await ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault" }, ctx) as { fingerprint: string };
+  let lists = 0;
+  const moving: ProcessRunner = async request => { if (request.args[0] === "vaults" && ++lists === 2) registry.root = "/synthetic/other"; return vault.runner(request); };
+  await expect(ops.exportReferences(s.dir, [VERIFIED], { vault: "test-vault", confirm: preview.fingerprint }, { ...ctx, runner: moving })).rejects.toThrow(/registered to another directory during the export/);
+  expect(vault.calls.some(c => c[0] === "new")).toBe(false);
+});
