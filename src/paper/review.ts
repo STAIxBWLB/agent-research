@@ -226,28 +226,32 @@ function roundsView(dir: string, rows: ReviewRecord[], buildSha256: string | und
   try { budget = readPaperSettings(dir).reviewRounds; } catch (error) { settingsError = error instanceof Error ? error.message : "study.toml unreadable"; }
   const rounds = sectionRounds(rows, buildSha256, budget), info: { code: string; message: string }[] = [];
   if (settingsError) info.push({ code: "review-rounds-settings", message: `${settingsError}; the default budget ${budget} is shown` });
-  for (const item of rounds.overBudget) info.push({ code: "review-rounds", message: `section "${item.section.slice(0, 80)}" used ${item.rounds} review rounds, over the budget of ${budget}; ${OVER_BUDGET_ADVICE}` });
+  for (const item of rounds.overBudget) {
+    const label = item.section === null ? "findings without a section" : `section "${item.section.slice(0, 80)}"`;
+    info.push({ code: "review-rounds", message: `${label} used ${item.rounds} review rounds, over the budget of ${budget}; ${item.advice}` });
+  }
   return { roundBudget: budget, sections: rounds.sections, openBySection: rounds.openBySection, overBudget: rounds.overBudget, info };
 }
 const scope = (finding: ReviewFinding): RepairScope => finding.repair ?? "edit";
-/** Rounds: reports with at least one finding for a section, across all evidence hashes. Pass: no open finding for it at the current hash. */
+/** Count each report once per named section and once for any unsectioned findings, across all evidence hashes. */
 export function sectionRounds(rows: ReviewRecord[], buildSha256: string | undefined, budget: number) {
-  const rounds = new Map<string, number>(), open = new Map<string | null, { reviewId: string; findingId: string; kind: string; blocking: boolean; repair: RepairScope }[]>();
+  const rounds = new Map<string | null, number>(), open = new Map<string | null, { reviewId: string; findingId: string; kind: string; blocking: boolean; repair: RepairScope }[]>();
   for (const row of rows) {
-    for (const section of new Set(row.report.findings.flatMap(f => f.section === undefined ? [] : [f.section]))) rounds.set(section, (rounds.get(section) ?? 0) + 1);
+    for (const section of new Set(row.report.findings.map(f => f.section ?? null))) rounds.set(section, (rounds.get(section) ?? 0) + 1);
     if (row.report.buildSha256 !== buildSha256) continue;
     for (const f of row.report.findings) if (!row.resolutions[f.id]) {
       const key = f.section ?? null, list = open.get(key) ?? [];
       list.push({ reviewId: row.id, findingId: f.id, kind: f.kind, blocking: f.blocking, repair: scope(f) }); open.set(key, list);
     }
   }
-  const sections = [...rounds].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([section, count]) => ({ section, rounds: count, pass: !(open.get(section)?.length), overBudget: count > budget }));
-  const openBySection = [...open].sort(([a], [b]) => a === null ? 1 : b === null ? -1 : a < b ? -1 : 1).map(([section, findings]) => {
+  const compareSections = (a: string | null, b: string | null) => a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1;
+  const sections = [...rounds].sort(([a], [b]) => compareSections(a, b)).map(([section, count]) => ({ section, rounds: count, pass: !(open.get(section)?.length), overBudget: count > budget }));
+  const openBySection = [...open].sort(([a], [b]) => compareSections(a, b)).map(([section, findings]) => {
     const byRepair: Record<RepairScope, typeof findings> = { edit: [], paragraph: [], section: [] };
     for (const f of findings) byRepair[f.repair].push(f);
-    return { section, rounds: section === null ? null : rounds.get(section) ?? 0, byRepair };
+    return { section, rounds: rounds.get(section)!, byRepair };
   });
-  return { sections, openBySection, overBudget: sections.filter(s => s.overBudget).map(s => ({ section: s.section, rounds: s.rounds, advice: OVER_BUDGET_ADVICE })) };
+  return { sections, openBySection, overBudget: sections.filter(s => s.overBudget).map(s => ({ section: s.section, rounds: s.rounds, advice: s.section === null ? "review the study or ask a person" : OVER_BUDGET_ADVICE })) };
 }
 export function requireReviewReady(dir: string): void {
   const report = reviewReadiness(dir), accept = report.unmet.find(item => item.code.startsWith("accept:") || item.code === "accept-source");
