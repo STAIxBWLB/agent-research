@@ -88,8 +88,8 @@ function parseDoiMetadata(body: unknown, doi: string): Registry {
 }
 
 async function verifyDoi(http: Http, c: Candidate, now: string): Promise<Verification> {
-  const doi = encodeURIComponent(c.doi!).replace(/%2F/i, "/");
-  let via: RegistryVia = "crossref", unavailableFormat = false, responseStatus: number | undefined;
+  const doi = encodeURIComponent(c.doi!).replace(/%2F/gi, "/");
+  let via: RegistryVia = "crossref", resolverFailure: Verification | undefined, responseStatus: number | undefined;
   try {
     const crossref = await http.json(`https://api.crossref.org/works/${doi}`);
     responseStatus = crossref.status;
@@ -101,15 +101,14 @@ async function verifyDoi(http: Http, c: Candidate, now: string): Promise<Verific
       responseStatus = resolver.status;
       if (resolver.body !== undefined) return found(c, via, parseDoiMetadata(resolver.body, c.doi!), now);
     } catch (error) {
-      if (!(error instanceof HttpError) || error.status !== 406) throw error;
-      unavailableFormat = true;
+      resolverFailure = unknown(via, now, error, responseStatus);
     }
     via = "datacite";
     responseStatus = undefined;
     const datacite = await http.json(`https://api.datacite.org/dois/${doi}`);
     responseStatus = datacite.status;
     if (datacite.body !== undefined) return found(c, via, parseDatacite(datacite.body), now);
-    if (unavailableFormat) return unknown("doi.org", now, new HttpError("client", "doi.org", 406));
+    if (resolverFailure) return resolverFailure;
     return { syntax: "ok", exists: "no", match: "unknown", via, checkedAt: now, reason: "not-found" };
   } catch (error) { return unknown(via, now, error, responseStatus); }
 }

@@ -79,23 +79,23 @@ test("DOI negotiation widens title matching without bypassing year and identifie
     [{ DOI: "10.5555/unrelated" }, "invalid-metadata"],
     [{ title: "An unrelated work" }, "title-mismatch"],
   ] as const) {
-    const check = await run([crossrefMissing, [resolver, ok(csl(patch))]], [BUDGET]);
+    const check = await run([crossrefMissing, [resolver, ok(csl(patch))], ["https://api.datacite.org/", status(404)]], [BUDGET]);
     expect(check.result.get(BUDGET.id)).toMatchObject({ via: "doi.org", reason });
     expect(check.result.get(BUDGET.id)?.match).not.toBe("yes");
-    expect(check.requested).toHaveLength(2);
+    expect(check.requested).toHaveLength(reason === "invalid-metadata" ? 3 : 2);
   }
   expect(matchRegistry({ title: "Shared Main Title: One subtitle", year: 2025 },
     { title: "Shared Main Title: Another subtitle", authors: [], year: 2025 })).not.toBe("yes");
 });
 
 test("resolver transport failures and unusable metadata never imply absence", async () => {
-  for (const route of ["network", status(429), ok("<html>private response</html>")] as Route[]) {
-    const { result, requested } = await run([crossrefMissing, [resolver, route]], [BUDGET]);
+  for (const route of ["network", status(403), status(429), ok("<html>private response</html>")] as Route[]) {
+    const { result, requested } = await run([crossrefMissing, [resolver, route], ["https://api.datacite.org/", status(404)]], [BUDGET]);
     const verification = result.get(BUDGET.id)!;
     expect(verification).toMatchObject({ via: "doi.org", exists: "unknown", match: "unknown" });
-    expect(verification.reason).toBe(route === "network" || route.status === 429 ? "registry-error" : "invalid-metadata");
+    expect(verification.reason).toBe(route === "network" || route.status !== 200 ? "registry-error" : "invalid-metadata");
     expect(verification.error ?? "").not.toContain("private response");
-    expect(requested).toHaveLength(2);
+    expect(requested).toHaveLength(3);
   }
   const noFormat = await run([crossrefMissing, [resolver, status(406)], ["https://api.datacite.org/", status(404)]], [BUDGET]);
   expect(noFormat.result.get(BUDGET.id)).toMatchObject({ via: "doi.org", exists: "unknown", reason: "registry-error", error: "doi.org: client 406" });
@@ -103,12 +103,18 @@ test("resolver transport failures and unusable metadata never imply absence", as
   expect(viaDataCite.result.get(BUDGET.id)).toMatchObject({ via: "datacite", exists: "yes", match: "yes" });
 });
 
+test.each(["network", status(403), ok("<html>unusable metadata</html>")] as Route[])("DataCite can verify independently after doi.org failure %j", async route => {
+  const { result, requested } = await run([crossrefMissing, [resolver, route], ["https://api.datacite.org/", ok(fixture("datacite.json"))]], [BUDGET]);
+  expect(result.get(BUDGET.id)).toMatchObject({ via: "datacite", exists: "yes", match: "yes" });
+  expect(requested).toHaveLength(3);
+});
+
 test("DOI negotiation follows only declared metadata hosts", async () => {
   const official = "https://api.datacite.org/synthetic-metadata";
   const routed = await run([crossrefMissing, [resolver, { status: 302, headers: { location: official } }], [official, ok(csl())]], [BUDGET]);
   expect(routed.result.get(BUDGET.id)).toMatchObject({ exists: "yes", match: "yes", via: "doi.org" });
   const other = "https://publisher.invalid/synthetic";
-  const stopped = await run([crossrefMissing, [resolver, { status: 302, headers: { location: other } }]], [BUDGET]);
+  const stopped = await run([crossrefMissing, [resolver, { status: 302, headers: { location: other } }], ["https://api.datacite.org/", status(404)]], [BUDGET]);
   expect(stopped.requested.some(request => request.url === other)).toBe(false);
   expect(stopped.result.get(BUDGET.id)).toMatchObject({ exists: "unknown", reason: "invalid-metadata", error: "doi.org: format 302" });
 });
