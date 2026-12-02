@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-02
+
+### N-1 compatibility with 0.6.0
+
+- **CLI** 0.7.0 exposes 100 commands and retains all 98 command names and usage forms from the published 0.6.0 manifest. Version 0.6.0 lacks reference export, runner registration and arev receipt intake. Its setup undo predates the new suite-ownership, relative suite-home and unreadable suite-receipt refusals when an ares receipt exists.
+- **MCP tools** 0.7.0 exposes 95 tools and retains all 93 names and `readOnly` values from 0.6.0. The new tools are `ares_lit_export_refs` and `ares_runners_set`. The older `ares_review_add` lacks arev receipt intake, and the same setup undo differences apply to `ares_setup`.
+- **Study and ledger formats** The installed-package test checks representative survey and experiment studies and ledgers, no-input protocol identity and design approval, card-passage study reads via status and literature listing, and harness round and gate reads without rewriting bytes. Version 0.6.0 refuses v4 paper plans/evidence, cards with passages when it parses those cards, flagged final-only input descriptors, and executor configurations carrying `maxConcurrentAttempts` or `requireAttestation` wherever it validates them. Consult the parallel and runner entries below for effects on executor operations and frozen attempts. The older reader can read the existing review payload while ignoring arev provenance and ignores `lit.refs.exported` in the v1 ledger envelope. It does not enforce runner receipt eligibility.
+
 - Ship the research instruction block with the package and expose its path as `instructionBlock` in the manifest (#243).
 - V1 executor inputs can declare `final: true` to bind held-out data to final attempts (#236). The flag changes the design and protocol hashes. Older readers refuse flagged descriptors. Protocols without the flag keep their hashes and execution behavior.
 - Pin `@staix/agent-hosts` to 0.6.0. Setup preserves entries owned by asuite and applies Kimi Code's literal `KIMI_CODE_HOME` path rules. With a caller receipt, undo refuses suite-owned entries, relative suite home overrides and unreadable or linked suite receipts.
