@@ -10,9 +10,19 @@ export function bibName(name: string): string {
   return parts.length < 2 ? parts[0] ?? "" : `${parts.at(-1)}, ${parts.slice(0, -1).join(" ")}`;
 }
 
+export function corporateAuthor(c: Candidate): string | undefined {
+  return c.corporateAuthor?.trim() || c.verify?.registry?.corporateAuthor?.trim() || undefined;
+}
+export function citationLabel(c: Candidate): string {
+  const author = corporateAuthor(c) || (c.verify?.registry?.authors[0] ?? c.authors[0])?.split(",")[0]?.trim() || "Unknown author";
+  const year = c.verify?.registry?.year ?? c.year;
+  return year === undefined ? author : `${author}, ${year}`;
+}
+
 export function baseKey(c: Candidate): string {
   const meta = c.verify?.registry, first = (meta?.authors ?? c.authors)[0];
-  const family = first ? ascii(bibName(first).split(",")[0]!) : "";
+  const org = corporateAuthor(c);
+  const family = org ? ascii(org) : first ? ascii(bibName(first).split(",")[0]!) : "";
   const year = meta?.year ?? c.year;
   const word = (meta?.title ?? c.title).split(/\s+/).map(ascii).find(w => w.length >= 3 && !STOP.has(w)) ?? "";
   const key = `${family}${year ?? ""}${word}`;
@@ -43,7 +53,9 @@ export function bibEntry(c: Candidate): string {
   const kind = type === "journal-article" ? "article" : type === "proceedings-article" ? "inproceedings" : "misc";
   const fields: [string, string][] = [];
   const authors = meta?.authors.length ? meta.authors : c.authors;
-  if (authors.length) fields.push(["author", authors.map(a => escapeBib(bibName(a))).join(" and ")]);
+  const org = corporateAuthor(c);
+  if (org) fields.push(["author", `{${escapeBib(org)}}`]);
+  else if (authors.length) fields.push(["author", authors.map(a => escapeBib(bibName(a))).join(" and ")]);
   fields.push(["title", `{${escapeBib(meta?.title ?? c.title)}}`]);
   const year = meta?.year ?? c.year;
   if (year !== undefined) fields.push(["year", String(year)]);

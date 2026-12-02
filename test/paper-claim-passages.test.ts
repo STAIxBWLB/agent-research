@@ -68,7 +68,7 @@ test("AC2: lit card validates passage bounds and the normalized sha256, and card
   const before = ledger(dir), beforeCard = readBytesBounded(cardPath(dir, ID), 65_536);
   await expect(ops.card(dir, ID, { summary: "S.", passages: [{ ...passage(), sha256: "0".repeat(64) }] }, ctx)).rejects.toThrow("sha256");
   expect(ledger(dir)).toEqual(before); expect(readBytesBounded(cardPath(dir, ID), 65_536)).toEqual(beforeCard);
-  await ops.card(dir, ID, { summary: "S.", passages: [passage()] }, ctx);
+  await ops.card(dir, ID, { summary: "S.", passages: [passage()] }, ctx, "Add synthetic passage");
   expect(readCard(dir, ID)?.passages).toEqual([passage()]);
   const schema = ARES_TOOLS.find(tool => tool.name === "ares_lit_card")!.inputSchema;
   expect(validArguments({ study: dir, id: ID, card: { summary: "S.", passages: [passage()] } }, schema)).toBe(true);

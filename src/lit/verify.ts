@@ -49,22 +49,32 @@ export function parseCrossref(body: unknown): Registry {
   const m = record(record(body).message);
   const title = Array.isArray(m.title) ? str(m.title[0]) : str(m.title);
   if (!title) throw new Error("crossref: record without title");
-  const authors = Array.isArray(m.author) ? m.author.map(a => { const r = record(a), family = str(r.family), given = str(r.given); return family ? (given ? `${family}, ${given}` : family) : str(r.name); }).filter((a): a is string => !!a) : [];
+  const people = Array.isArray(m.author) ? m.author.map(record) : [];
+  const corporateAuthor = people.map(author => str(author.literal) ?? (!str(author.family) && !str(author.given) ? str(author.name) : undefined)).find(Boolean)?.slice(0, 300);
+  const authors = people.map(author => {
+    const family = str(author.family), given = str(author.given);
+    return family ? (given ? `${family}, ${given}` : family) : str(author.literal) ?? str(author.name);
+  }).filter((name): name is string => !!name);
   const dates = [m.issued, m["published-print"], m["published-online"], m.created].map(d => record(d)["date-parts"]);
   let year: number | undefined;
   for (const parts of dates) { const y = Array.isArray(parts) && Array.isArray(parts[0]) ? parts[0][0] : undefined; if (Number.isSafeInteger(y)) { year = y as number; break; } }
   const venue = Array.isArray(m["container-title"]) ? str(m["container-title"][0]) : undefined;
-  return { title, authors, ...(year !== undefined ? { year } : {}), ...(venue ? { venue } : {}), ...(str(m.type) ? { type: str(m.type)! } : {}) };
+  return { title, authors, ...(corporateAuthor ? { corporateAuthor } : {}), ...(year !== undefined ? { year } : {}), ...(venue ? { venue } : {}), ...(str(m.type) ? { type: str(m.type)! } : {}) };
 }
 
 export function parseDatacite(body: unknown): Registry {
   const a = record(record(record(body).data).attributes);
   const title = Array.isArray(a.titles) ? str(record(a.titles[0]).title) : undefined;
   if (!title) throw new Error("datacite: record without title");
-  const authors = Array.isArray(a.creators) ? a.creators.map(c => { const r = record(c), family = str(r.familyName), given = str(r.givenName); return family ? (given ? `${family}, ${given}` : family) : str(r.name); }).filter((x): x is string => !!x) : [];
+  const creators = Array.isArray(a.creators) ? a.creators.map(record) : [];
+  const corporateAuthor = creators.filter(creator => creator.nameType === "Organizational").map(creator => str(creator.name)).find(Boolean)?.slice(0, 300);
+  const authors = creators.map(creator => {
+    const family = str(creator.familyName), given = str(creator.givenName);
+    return family ? (given ? `${family}, ${given}` : family) : str(creator.name);
+  }).filter((name): name is string => !!name);
   const year = Number.isSafeInteger(a.publicationYear) ? a.publicationYear as number : typeof a.publicationYear === "string" && /^\d{4}$/.test(a.publicationYear) ? Number(a.publicationYear) : undefined;
   const venue = str(a.publisher) ?? str(record(a.publisher).name);
-  return { title, authors, ...(year !== undefined ? { year } : {}), ...(venue ? { venue } : {}), type: `datacite:${str(record(a.types).resourceTypeGeneral) ?? "other"}` };
+  return { title, authors, ...(corporateAuthor ? { corporateAuthor } : {}), ...(year !== undefined ? { year } : {}), ...(venue ? { venue } : {}), type: `datacite:${str(record(a.types).resourceTypeGeneral) ?? "other"}` };
 }
 
 const DOI_METADATA_HOSTS = ["doi.org", "api.crossref.org", "data.crossref.org", "api.datacite.org", "data.datacite.org", "www.medra.org"];

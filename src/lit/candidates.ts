@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { plain, readJsonFile, sha256, writeAtomic, type Actor, type FileWrite } from "../study.ts";
 
-export interface Registry { title: string; authors: string[]; year?: number; venue?: string; type?: string }
+export interface Registry { title: string; authors: string[]; corporateAuthor?: string; year?: number; venue?: string; type?: string }
 export type VerificationReason = "no-identifier" | "invalid-identifier" | "not-found" | "registry-error" | "invalid-metadata" | "title-mismatch" | "year-missing" | "year-mismatch";
 export interface Verification {
   syntax: "ok" | "none" | "bad"; exists: "yes" | "no" | "unknown"; match: "yes" | "partial" | "no" | "unknown";
@@ -10,7 +10,7 @@ export interface Verification {
   /** Hash of the identifiers, title and year that were checked; see verifySubject. */
   subject?: string;
 }
-export interface RawCandidate { title: string; authors: string[]; year?: number; venue?: string; doi?: string; arxivId?: string; isbn?: string; url?: string; abstract?: string; source: string }
+export interface RawCandidate { title: string; authors: string[]; corporateAuthor?: string; year?: number; venue?: string; doi?: string; arxivId?: string; isbn?: string; url?: string; abstract?: string; source: string }
 export interface Candidate extends Omit<RawCandidate, "source"> {
   id: string; sources: string[]; addedAt: string;
   status: "new" | "included" | "excluded"; reason?: string; decidedBy?: Actor; decidedAt?: string;
@@ -60,8 +60,9 @@ export function cleanRaw(raw: RawCandidate): RawCandidate | undefined {
   let doi = normDoi(raw.doi), arxivId = normArxiv(raw.arxivId);
   const arxivDoi = doi && ARXIV_DOI.exec(doi);
   if (arxivDoi) { arxivId ??= normArxiv(arxivDoi[1]); doi = undefined; }
+  const corporateAuthor = raw.corporateAuthor?.replace(/\s+/g, " ").trim().slice(0, AUTHOR_MAX);
   return {
-    title, authors: raw.authors.map(a => a.replace(/\s+/g, " ").trim().slice(0, AUTHOR_MAX)).filter(Boolean).slice(0, AUTHORS_MAX), source: raw.source,
+    title, ...(corporateAuthor ? { corporateAuthor } : {}), authors: raw.authors.map(a => a.replace(/\s+/g, " ").trim().slice(0, AUTHOR_MAX)).filter(Boolean).slice(0, AUTHORS_MAX), source: raw.source,
     ...(raw.year !== undefined && Number.isSafeInteger(raw.year) ? { year: raw.year } : {}),
     ...(raw.venue?.trim() ? { venue: raw.venue.trim().slice(0, 500) } : {}),
     ...(doi ? { doi } : {}), ...(arxivId ? { arxivId } : {}),
@@ -105,7 +106,7 @@ export function sameWork(list: Candidate[]): string[][] {
  */
 function absorb(into: Candidate, from: Omit<RawCandidate, "source"> & { sources?: string[]; source?: string }): void {
   for (const source of from.sources ?? (from.source ? [from.source] : [])) if (!into.sources.includes(source)) into.sources.push(source);
-  for (const key of ["doi", "arxivId", "isbn", "year", "venue", "url", "abstract"] as const) if (into[key] === undefined && from[key] !== undefined) (into as unknown as Record<string, unknown>)[key] = from[key];
+  for (const key of ["doi", "arxivId", "isbn", "corporateAuthor", "year", "venue", "url", "abstract"] as const) if (into[key] === undefined && from[key] !== undefined) (into as unknown as Record<string, unknown>)[key] = from[key];
   if (!into.authors.length && from.authors.length) into.authors = from.authors;
 }
 function link(a: Candidate, b: Candidate): void {

@@ -1,0 +1,68 @@
+import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import * as ops from "../src/commands.ts";
+import { run } from "../src/cli.ts";
+import { createAresMcp } from "../src/mcp-tools.ts";
+import { loadCandidates, saveCandidates, verifySubject, type Candidate } from "../src/lit/candidates.ts";
+import { cardHistoryPath, cardPath, readCard, validateCard } from "../src/lit/cards.ts";
+import { readLedger, readTextBounded } from "../src/study.ts";
+import { fakeHttp, ok, tempDir } from "./helpers.ts";
+
+const id = "doi:10.1234/synthetic-organization";
+const org = "Synthetic Policy Organization";
+async function study() {
+  const dir = tempDir(), fake = fakeHttp([["https://api.crossref.org/", ok(JSON.stringify({ message: { title: ["Synthetic Title"], author: [{ name: org }], issued: { "date-parts": [[2025]] } } }))]]);
+  const ctx = { actor: { kind: "person" as const }, http: fake.http };
+  ops.init(dir, { question: "Synthetic report", autonomy: "auto" }, ctx);
+  await ops.scope(dir, { question: "Synthetic report", subquestions: ["Synthetic one", "Synthetic two"] }, ctx);
+  return { dir, ctx };
+}
+
+test("new fields validate while legacy cards stay byte-for-byte unchanged by reads and export", async () => {
+  const { dir, ctx } = await study();
+  const candidate: Candidate = { id, title: "Synthetic Title", authors: [], sources: ["fixture"], addedAt: "2026-01-01", status: "included" };
+  saveCandidates(dir, [candidate]);
+  for (const raw of [{ evidenceLevel: "guess" }, { followUps: [""] }, { followUps: Array.from({ length: 21 }, () => "x") }, { extra: true }])
+    expect(() => validateCard({ summary: "Synthetic", ...raw })).toThrow();
+  await ops.card(dir, id, { summary: "Legacy" }, ctx);
+  const before = readTextBounded(cardPath(dir, id), 65_536);
+  expect(before).toBe(JSON.stringify({ id, summary: "Legacy", claims: [] }, null, 2) + "\n");
+  expect(readCard(dir, id)).toEqual({ id, summary: "Legacy", claims: [] });
+  expect(ops.cardReport(dir, "md").text).toContain("Legacy");
+  expect(readTextBounded(cardPath(dir, id), 65_536)).toBe(before);
+  const ledger = readLedger(dir);
+  await expect(ops.card(dir, id, { summary: "New" }, ctx)).rejects.toThrow("requires a reason");
+  expect(readLedger(dir)).toEqual(ledger);
+  expect(existsSync(cardHistoryPath(dir, id))).toBe(false);
+  const mcp = createAresMcp({}, ctx.http);
+  await mcp.handlers.ares_lit_card!({ study: dir, id, card: { summary: "New", evidenceLevel: "abstract", followUps: ["Read the full text"] }, reason: "Add reading depth" });
+  expect(readCard(dir, id)).toMatchObject({ evidenceLevel: "abstract", followUps: ["Read the full text"] });
+  expect(JSON.parse(readTextBounded(cardHistoryPath(dir, id), 1024 * 1024))).toMatchObject([{ prior: before, reason: "Add reading depth" }]);
+  expect(readLedger(dir).at(-1)?.data).toMatchObject({ id, reason: "Add reading depth" });
+  for (let number = 0; number < 9; number++) await ops.card(dir, id, { summary: `Revision ${number}` }, ctx, "Synthetic edit");
+  expect(JSON.parse(readTextBounded(cardHistoryPath(dir, id), 1024 * 1024))).toHaveLength(8);
+});
+
+test("structured corporate author appears in labels, grouped CSV and braced BibTeX", async () => {
+  const { dir, ctx } = await study();
+  await ops.litAdd(dir, { doi: id.slice(4) }, ctx);
+  expect(loadCandidates(dir)[0]?.corporateAuthor).toBe(org);
+  await ops.screen(dir, [id], "include", undefined, ctx, undefined, undefined, ["SQ1", "SQ2"]);
+  await ops.card(dir, id, { summary: "=synthetic formula", evidenceLevel: "full-text", followUps: ["Check the original"] }, ctx);
+  const direct = ops.cardReport(dir, "csv", "sq");
+  expect(direct.rows).toBe(2);
+  expect(direct.text).toContain(`"${org}, 2025"`);
+  expect(direct.text).toContain('"\'=synthetic formula"');
+  expect(direct.text).toContain('"SQ2"');
+  const cli = await run(["lit", "card", "export", dir, "--format", "csv", "--by", "sq", "--json"], {}, { http: ctx.http });
+  expect(JSON.parse(cli.text)).toEqual(direct);
+  const server = createAresMcp({}, ctx.http);
+  expect(await server.handlers.ares_lit_card_export!({ study: dir, format: "csv", by: "sq" })).toEqual(direct);
+  expect(() => server.handlers.ares_lit_card_export!({ study: dir, format: "md", vault: "other" })).toThrow("choose a local");
+  await expect(run(["lit", "card", "export", dir, "--format", "md", "--vault", "other"], {}, { http: ctx.http })).rejects.toThrow("choose a local");
+  const candidates = loadCandidates(dir), candidate = candidates[0]!;
+  candidate.verify = { syntax: "ok", exists: "yes", match: "yes", checkedAt: "2026-01-01", subject: verifySubject(candidate) };
+  saveCandidates(dir, candidates);
+  const bibliography = await ops.bib(dir, ctx);
+  expect(readTextBounded(bibliography.path, 16 * 1024 * 1024)).toContain(`author = {{${org}}}`);
+});
