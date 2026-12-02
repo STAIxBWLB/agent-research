@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import type { McpSocketOptions } from "./mcp.ts";
 import { GpuLeaseError } from "./exp/executor.ts";
 import { paperDocument } from "./paper/document.ts";
 import { version } from "../package.json";
@@ -213,7 +215,15 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     }
     case "manifest": count(spec, positional, 0); result = ops.manifest(); break;
     case "playbook": count(spec, positional, 0); return { text: PLAYBOOK.trimEnd(), code: 0 };
-    case "mcp": throw new UsageError("mcp: run `ares mcp` with no other arguments");
+    case "mcp": {
+      count(spec, positional, 0);
+      const socket = str("--listen"), idle = str("--idle-exit-ms");
+      if (!socket || socket.includes("\0")) throw new UsageError("mcp: pass --listen with a Unix socket path, or run ares mcp for stdio");
+      if (idle !== undefined && (!/^\d{1,10}$/.test(idle) || Number(idle) > 2_147_483_647))
+        throw new UsageError("--idle-exit-ms: pass an integer in 0..2147483647 milliseconds");
+      await runMcp(io.http, { socket: resolve(socket), ...(idle === undefined ? {} : { idleExitMs: Number(idle) }) });
+      return { text: "", code: 0 };
+    }
     case "autonomy show": count(spec, positional, 1); result = ops.autonomyShow(positional[0]!); break;
     case "autonomy set": count(spec, positional, 2); result = await ops.autonomySet(positional[0]!, positional[1]!, str("--phase"), ctx); break;
     case "init": {
@@ -576,16 +586,19 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
 }
 
 /** `ares mcp`: stdout carries protocol frames only. */
-export async function runMcp(env: NodeJS.ProcessEnv = process.env, http?: Http): Promise<void> {
-  const [{ serveMcp }, { createAresMcp }] = await Promise.all([import("./mcp.ts"), import("./mcp-tools.ts")]);
-  const server = createAresMcp(env, http);
+export async function runMcp(http?: Http, socket?: McpSocketOptions): Promise<void> {
+  const [{ listenMcp, serveMcp }, { createSessionMcp }] = await Promise.all([import("./mcp.ts"), import("./mcp-tools.ts")]);
+  const server = createSessionMcp(http);
   const terminate = () => {
     try { server.terminate(); }
     finally { releaseStudyLocksForExit(); process.exit(143); }
   };
   process.once("SIGTERM", terminate);
-  try { await serveMcp({ tools: server.tools, handlers: server.handlers, name: "ares", version }); }
-  finally { try { await server.waitForIdle(); } finally { process.off("SIGTERM", terminate); } }
+  try {
+    const options = { tools: server.tools, handlers: server.handlers, name: "ares", version };
+    if (socket) await listenMcp(options, socket);
+    else await serveMcp(options);
+  } finally { try { await server.waitForIdle(); } finally { process.off("SIGTERM", terminate); } }
 }
 
 /** Standard input stops at the input bound instead of buffering everything first. */
@@ -611,7 +624,7 @@ export async function main(args: string[]): Promise<number> {
   };
   try {
     const output = await execute(args, env, { readStdin: readStdinBounded, signal: stop.signal }, cli);
-    console.log(output.text);
+    if (args[0] !== "mcp" || output.text) console.log(output.text);
     return output.code;
   } catch (error) {
     const tty = Boolean(process.stderr.isTTY);

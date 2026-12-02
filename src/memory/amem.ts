@@ -1,3 +1,4 @@
+import { sessionEnv } from "../session.ts";
 import { PROCESS_CONTEXT_ENV_KEYS, spawnRunner, type ProcessRunner } from "../exp/executor.ts";
 import { plain } from "../study.ts";
 
@@ -60,7 +61,7 @@ function searchRows(raw: unknown): unknown[] {
   });
 }
 /** The process boundary returns projections only; raw diagnostics never escape in errors. */
-export function createAmemClient(cwd: string, runner: ProcessRunner = spawnRunner, env: NodeJS.ProcessEnv = process.env): AmemClient {
+export function createAmemClient(cwd: string, runner: ProcessRunner = spawnRunner, env: NodeJS.ProcessEnv = sessionEnv()): AmemClient {
   const context = Object.fromEntries([...PROCESS_CONTEXT_ENV_KEYS, "HOME"].flatMap(key => env[key] === undefined ? [] : [[key, env[key]!]]));
   const read = (args: string[], stdin?: Uint8Array) => readAmem(args, cwd, runner, context, stdin);
   return {

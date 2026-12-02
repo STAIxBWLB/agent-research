@@ -1,3 +1,4 @@
+import { sessionEnv } from "../session.ts";
 import { parseAttemptReceipt, readRunnerDocument, readRunners, RUNNER_RECEIPT_BYTES, validateHubAttempt, verifyAttemptReceipt, type AttemptReceiptV1, type HubAttempt } from "./runner-attestation.ts";
 import { prepareStageReuse } from "./reuse-admission.ts";
 import { executionView, materializePipeline, sealPipeline, pipelinePaths, pipelineInputRoot, type PipelineState, type AttemptReuseState } from "./pipeline.ts";
@@ -776,9 +777,9 @@ export async function runAttempt(dirArg: string, options: AttemptOptions, ctx: A
   }
   const verifiedInputs = !existing && protocol.inputs !== undefined ? await verifyExecutorInputs(executor, protocol, ctx.runner ?? spawnRunner, run) : undefined;
   let gpuDevices: string[] | undefined;
-  if (!existing && parallel && protocol.limits.gpus > 0 && !executor.gpu && !dotRemoteGpus(ctx.env ?? process.env)) throw new Error("executor.gpu: parallel GPU attempts require an explicit allow-list; configure GPU settings with ares executor set and retry");
-  if (!existing && protocol.limits.gpus > 0 && (executor.gpu || dotRemoteGpus(ctx.env ?? process.env))) {
-    const admission = await probeGpuAdmission(executor, protocol.limits.gpus, ctx.runner ?? spawnRunner, ctx.env ?? process.env, parallel);
+  if (!existing && parallel && protocol.limits.gpus > 0 && !executor.gpu && !dotRemoteGpus(ctx.env ?? sessionEnv())) throw new Error("executor.gpu: parallel GPU attempts require an explicit allow-list; configure GPU settings with ares executor set and retry");
+  if (!existing && protocol.limits.gpus > 0 && (executor.gpu || dotRemoteGpus(ctx.env ?? sessionEnv()))) {
+    const admission = await probeGpuAdmission(executor, protocol.limits.gpus, ctx.runner ?? spawnRunner, ctx.env ?? sessionEnv(), parallel);
     if (admission.status === "deferred") {
       // An overlapping duplicate may have admitted the same identity during this read-only probe.
       const duplicate = await withAttemptLock(dir, parallel, () => load(dir).find(attempt => attempt.id === wanted));

@@ -18,7 +18,16 @@ function inspect(dir: string) {
     if (entry.isDirectory()) { inspect(file); continue; }
     if (!file.endsWith(".ts")) continue;
     const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    const sourcePath = relative(root, file);
     function visit(node: ts.Node) {
+      if (sourcePath !== join("src", "cli.ts") && sourcePath !== join("src", "session.ts")) {
+        const property = ts.isPropertyAccessExpression(node) ? node.name.text
+          : ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : undefined;
+        if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+          ts.isIdentifier(node.expression) && node.expression.text === "process" &&
+          (property === "env" || property === "cwd" || property === "chdir"))
+          errors.push(`${file}: use scoped environment or cwd helpers for MCP-reachable code`);
+      }
       let spec: ts.Expression | undefined;
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) spec = node.moduleSpecifier;
       if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) spec = node.arguments[0];

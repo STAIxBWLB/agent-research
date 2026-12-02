@@ -1,3 +1,4 @@
+import { sessionEnv } from "./session.ts";
 import { cellWidth, wrap, asciiMarkers, errorLine, errorSpans, paint, Report, resolveColor, streamEnv, streamWidth, terminalText, MARKERS, markerCell, type MarkerName } from "@staix/cli-output";
 
 import { COMMANDS, GLOBAL_HELP_FLAGS, flagDescription, helpFlagLabel, helpUsage, type CommandSpec } from "./commands-table.ts";
@@ -10,7 +11,7 @@ export interface OutputOptions {
   json?: boolean;
 }
 
-export function colorFor(options: OutputOptions, isTTY: boolean, env = process.env): boolean | Error {
+export function colorFor(options: OutputOptions, isTTY: boolean, env = sessionEnv()): boolean | Error {
   const color = resolveColor(options.color, streamEnv(isTTY, env), "ares");
   return options.json && !(color instanceof Error) ? false : color;
 }

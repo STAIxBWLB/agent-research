@@ -1,3 +1,4 @@
+import { sessionEnv } from "./session.ts";
 import { version } from "../package.json";
 
 import { fetchDocument, type DocumentFetch } from "./lit/document-fetch.ts";
@@ -82,7 +83,7 @@ export function userAgent(env: NodeJS.ProcessEnv): string {
 }
 
 /** 200 returns the body, 404 returns `body: undefined`; 429, 5xx, other statuses and network failures throw HttpError. */
-export function createHttp(env: NodeJS.ProcessEnv = process.env, fetchImpl: FetchLike = fetch as FetchLike, pacing: HttpPacing = processS2Pacing): Http {
+export function createHttp(env: NodeJS.ProcessEnv = sessionEnv(), fetchImpl: FetchLike = fetch as FetchLike, pacing: HttpPacing = processS2Pacing): Http {
   async function get(url: string, headers: Record<string, string> = {}, redirectHosts?: readonly string[]): Promise<HttpResult<string>> {
     let current = new URL(url), response: Response;
     const redirectSignal = redirectHosts ? AbortSignal.timeout(TIMEOUT_MS) : undefined;

@@ -1,4 +1,4 @@
-import { ResultTooLarge, serve, validArguments, type Handler, type ServeOptions, type Tool } from "@staix/mcp-stdio";
+import { ResultTooLarge, listen, serve, validArguments, type Handler, type ListenOptions, type ServeOptions, type SessionContext, type Tool } from "@staix/mcp-stdio";
 import type { Readable, Writable } from "node:stream";
 
 /** ares options for the shared MCP stdio core (`@staix/mcp-stdio`). The loop, negotiation and validator live in the package. */
@@ -7,7 +7,10 @@ export const DEFAULT_STRING_LENGTH = 65_536;
 export type McpTool = Tool & { annotations: Record<string, boolean> };
 /** Ares handlers use their existing runtime closures and ignore the transport's session context. */
 export type McpHandler = (args: Parameters<Handler>[0]) => ReturnType<Handler>;
-export interface McpServerOptions { tools: readonly McpTool[]; handlers: Record<string, McpHandler>; input?: Readable; output?: Writable; name?: string; version?: string }
+export type McpTransportHandler = Handler;
+export type McpSessionContext = SessionContext;
+export type McpSocketOptions = Pick<ListenOptions, "socket" | "idleExitMs">;
+export interface McpServerOptions { tools: readonly McpTool[]; handlers: Record<string, McpTransportHandler>; input?: Readable; output?: Writable; name?: string; version?: string }
 export { validArguments };
 
 const LIMIT_MESSAGE = "result exceeds 2 MiB; narrow filters, lower the list limit or select fewer log streams";
@@ -31,4 +34,10 @@ export function mcpOptions(options: McpServerOptions): ServeOptions {
 /** Serve until input ends. stdout carries protocol messages only; nothing else is written to `output`. */
 export function serveMcp(options: McpServerOptions): Promise<void> {
   return serve(mcpOptions(options));
+}
+
+
+export function listenMcp(options: McpServerOptions, socket: McpSocketOptions): Promise<void> {
+  const { input: _input, output: _output, ...shared } = mcpOptions(options);
+  return listen({ ...shared, ...socket });
 }

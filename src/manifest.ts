@@ -1,3 +1,4 @@
+import { MCP_ENV } from "./session.ts";
 import { PAPER_DOCUMENTS, type PaperDocument } from "./paper/document.ts";
 import { version } from "../package.json";
 import { COMMANDS } from "./commands-table.ts";
@@ -48,8 +49,8 @@ export interface Manifest {
   formats: typeof FORMAT_VERSIONS;
   paperDocuments: PaperDocument[];
   ledgerEvents: typeof LEDGER_EVENTS[number][];
-  mcp: { server: "ares"; tools: { name: string; readOnly: boolean }[] };
+  mcp: { server: "ares"; shared: true; env: string[]; tools: { name: string; readOnly: boolean }[] };
 }
 export function manifest(): Manifest {
-  return { v: 1, name: "ares", version, instructionBlock: "src/instructions.md", commands: COMMANDS.map(({ name, usage }) => ({ name, usage })), formats: { ...FORMAT_VERSIONS }, paperDocuments: [...PAPER_DOCUMENTS], ledgerEvents: [...LEDGER_EVENTS], mcp: { server: "ares", tools: ARES_TOOLS.map(tool => ({ name: tool.name, readOnly: tool.annotations.readOnlyHint === true && tool.annotations.openWorldHint !== true })) } };
+  return { v: 1, name: "ares", version, instructionBlock: "src/instructions.md", commands: COMMANDS.map(({ name, usage }) => ({ name, usage })), formats: { ...FORMAT_VERSIONS }, paperDocuments: [...PAPER_DOCUMENTS], ledgerEvents: [...LEDGER_EVENTS], mcp: { server: "ares", shared: true, env: [...MCP_ENV], tools: ARES_TOOLS.map(tool => ({ name: tool.name, readOnly: tool.annotations.readOnlyHint === true && tool.annotations.openWorldHint !== true })) } };
 }

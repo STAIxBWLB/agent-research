@@ -105,7 +105,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "paper check", summary: "Check paper claims and cited evidence", example: "study", usage: "paper check <dir> [--doc manuscript|slides] [--json]", mutates: false, options: { "--doc": "value", ...json } },
   { name: "cite check", summary: "Check draft citations against verified references", example: "study draft.md", usage: "cite check <dir> <draft> [--json]", mutates: false, options: json },
   { name: "playbook", summary: "Print the research workflow and reference rules", usage: "playbook", mutates: false, options: {} },
-  { name: "mcp", summary: "Start the MCP server on standard streams", usage: "mcp", mutates: false, options: {} },
+  { name: "mcp", example: "--listen /tmp/ares.sock", summary: "Start the MCP server on stdio or a Unix socket", usage: "mcp [--listen SOCKET [--idle-exit-ms N]]", mutates: false, options: { "--listen": "value", "--idle-exit-ms": "value" } },
 ];
 export function findCommand(args: string[]): { spec: CommandSpec; rest: string[] } | undefined {
   const longest = Math.max(...COMMANDS.map(command => command.name.split(" ").length));
@@ -163,6 +163,8 @@ export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "--include": "Include the selected candidates",
   "--intent": "Label the search intent",
   "--kind": "Select a local or SSH executor",
+  "--idle-exit-ms": "Exit after N idle milliseconds",
+  "--listen": "Listen on a Unix socket path",
   "--label": "Label the attempt",
   "--limit": "Cap the number of results",
   "--list": "Preview the files without exporting",

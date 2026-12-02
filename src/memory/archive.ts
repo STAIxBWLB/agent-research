@@ -1,3 +1,4 @@
+import { sessionEnv } from "../session.ts";
 import { paperEventFor } from "../paper/document.ts";
 import {recheckLessonExports, boundLessonExportBatch} from "../harness/lesson-candidates.ts";
 import type {SkillCheckOptions} from "./skill-check.ts";
@@ -56,7 +57,7 @@ export function archiveExportBatch(dir: string, notes: ArchivePreview["notes"]) 
   return openStudy(dir).study.mode === "experiment" ? boundLessonExportBatch(dir, bounded) : bounded;
 }
 /** Caller holds the study lock across the confirmed write and its single receipt commit. */
-export async function exportArchive(dirArg: string, fingerprint: string, actor: Actor, runner?: ProcessRunner, env: NodeJS.ProcessEnv = process.env, sourceOptions: SkillCheckOptions = {}): Promise<ArchiveResult> {
+export async function exportArchive(dirArg: string, fingerprint: string, actor: Actor, runner?: ProcessRunner, env: NodeJS.ProcessEnv = sessionEnv(), sourceOptions: SkillCheckOptions = {}): Promise<ArchiveResult> {
   const { dir } = openStudy(dirArg), preview = previewArchive(dir);
   if (!hex(fingerprint, 64) || fingerprint !== preview.fingerprint) throw new Error("archive: stale fingerprint; run ares archive <dir> again and confirm its current fingerprint");
   const batch = archiveExportBatch(dir, preview.notes);

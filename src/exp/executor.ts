@@ -1,3 +1,4 @@
+import { BASE_ENV_KEYS, PROCESS_CONTEXT_ENV_KEYS, sessionCwd, sessionEnv } from "../session.ts";
 import { inputsForRun } from "./protocol.ts";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -18,10 +19,7 @@ export const EXECUTOR_BYTES = 8192, PROCESS_OUTPUT_BYTES = 65_536;
 // Domain tag keeps a container-name digest from ever being confused with another ares hash.
 const CONTAINER_NAME_DOMAIN = "ares-container-name-v1";
 
-/** Opt-in context for native CLI attribution and config discovery; no API credentials. */
-export const PROCESS_CONTEXT_ENV_KEYS = ["AGENTHUB_PEER_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID",
-  "AMEM_HOME", "AGENTHUB_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "JCODE_HOME"] as const;
-const BASE_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK", "DOCKER_HOST", "DOCKER_CONTEXT"];
+export { PROCESS_CONTEXT_ENV_KEYS };
 /** Context is opt-in; executor children keep their existing minimal environment by default. */
 export function processEnvironment(env: NodeJS.ProcessEnv, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return Object.fromEntries([...BASE_ENV_KEYS, ...PROCESS_CONTEXT_ENV_KEYS].flatMap(key => {
@@ -37,7 +35,7 @@ export const spawnRunner: ProcessRunner = async request => {
     throw new Error("process bounds: invalid; use 1..1048576 output bytes and 1..604800000 timeout milliseconds");
   }
   if (request.signal?.aborted) throw new Error("process cancelled; retry the operation when cancellation is cleared");
-  const child = spawn(request.command, request.args, { env: processEnvironment(process.env, request.env), cwd: request.cwd, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(request.command, request.args, { env: processEnvironment(sessionEnv(), request.env), cwd: request.cwd ?? sessionCwd(), detached: true, stdio: ["pipe", "pipe", "pipe"] });
   let stdout: Buffer = Buffer.alloc(0), stderr: Buffer = Buffer.alloc(0), truncated = false, timedOut = false;
   const append = (old: Buffer, chunk: Buffer): Buffer => {
     if (old.length + chunk.length > max) truncated = true;
@@ -224,7 +222,7 @@ export function dotRemoteGpus(env: GpuEnvironment): string[] | undefined {
   if (new Set(devices).size !== devices.length) leaseRefused("duplicate UUID", "pass distinct GPU UUIDs from dot remote hold, or unset it");
   return devices;
 }
-export async function probeGpuAdmission(executorArg: Executor, count: number, runner: ProcessRunner = spawnRunner, env: GpuEnvironment = process.env, allEligible = false): Promise<GpuAdmission> {
+export async function probeGpuAdmission(executorArg: Executor, count: number, runner: ProcessRunner = spawnRunner, env: GpuEnvironment = sessionEnv(), allEligible = false): Promise<GpuAdmission> {
   const executor = validateExecutor(executorArg);
   if (!Number.isSafeInteger(count) || count < 0 || count > 64) throw new Error("GPU admission count: integer 0..64 required; use the protocol GPU count before retrying");
   if (count === 0) return { status: "admitted", devices: [] };

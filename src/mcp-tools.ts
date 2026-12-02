@@ -1,3 +1,4 @@
+import { mcpEnvironment, withMcpSession } from "./session.ts";
 import { EVIDENCE_GRADES, EVIDENCE_TYPES } from "./paper/survey-evidence.ts";
 import { PAPER_DOCUMENTS, paperDocument } from "./paper/document.ts";
 import { PAPER_FIGURES, PAPER_FIGURE_PATH_BYTES, PAPER_FIGURE_WAIVER_BYTES } from "./paper/figures.ts";
@@ -9,7 +10,7 @@ import { SETUP_TARGETS, type SetupMode } from "./setup.ts";
 import { isAbsolute } from "node:path";
 import * as ops from "./commands.ts";
 import { createHttp, type Http } from "./http.ts";
-import type { McpHandler, McpTool } from "./mcp.ts";
+import type { McpHandler, McpSessionContext, McpTool, McpTransportHandler } from "./mcp.ts";
 import type { RetainedRef } from "./exp/retention.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { PLAN_ID_BYTES, STEP_COMMANDS } from "./plan/definition.ts";
@@ -257,11 +258,10 @@ function absolute(value: unknown, what: string): string {
 }
 
 /** MCP calls always come from an agent; the actor id is the detected agent or `mcp`. */
-export function createAresMcp(env: NodeJS.ProcessEnv, http: Http = createHttp(env), runtime: ops.ExperimentRuntime = {}): { tools: readonly McpTool[]; handlers: Record<string, McpHandler>; waitForIdle(): Promise<void>; terminate(): void } {
+export function createAresMcp(env: NodeJS.ProcessEnv, http: Http = createHttp(env), runtime: ops.ExperimentRuntime = {}, background = new Map<Promise<void>, () => void>()): { tools: readonly McpTool[]; handlers: Record<string, McpHandler>; waitForIdle(): Promise<void>; terminate(): void } {
   const detected = detectActor(env), actor: Actor = { kind: "agent", id: detected.kind === "agent" ? detected.id! : "mcp" };
   const ctx = { ...runtime, actor, http }, memoryEnv = { ...env, AGENTHUB_PEER_ID: actor.id };
   const dir = (a: Record<string, unknown>) => absolute(a.study, "study");
-  const background = new Map<Promise<void>, () => void>();
   const track = (completion: Promise<void>, terminate: () => void) => { background.set(completion, terminate); void completion.then(() => { background.delete(completion); }); };
   const handlers: Record<string, McpHandler> = {
     ares_retention_inspect: a => ops.retentionInspect(dir(a), ctx, { ...(a.offset === undefined ? {} : { offset: a.offset as number }), ...(a.limit === undefined ? {} : { limit: a.limit as number }) }),
@@ -391,4 +391,23 @@ export function createAresMcp(env: NodeJS.ProcessEnv, http: Http = createHttp(en
     // Only for the entrypoint immediately before process exit; pending async work must not resume.
     terminate: () => { for (const stop of background.values()) { try { stop(); } catch { console.error("ares watch: termination receipt failed (storage); restore study storage and inspect ares watch show before retrying"); } } },
     waitForIdle: async () => { await Promise.all([...background.keys()]); } };
+}
+
+
+/** Construct the app against each connection's environment; only owned background work is shared. */
+export function createSessionMcp(http?: Http) {
+  const background = new Map<Promise<void>, () => void>();
+  const lifecycle = createAresMcp({}, http, {}, background);
+  const sessions = new WeakMap<McpSessionContext, { cwd: string; env: NodeJS.ProcessEnv; handlers: Record<string, McpHandler> }>();
+  const handlers: Record<string, McpTransportHandler> = Object.fromEntries(ARES_TOOLS.map(({ name }) => [name, (args: Record<string, unknown>, context: McpSessionContext) => {
+    let session = sessions.get(context);
+    if (!session) {
+      const env = mcpEnvironment(context.env);
+      session = { cwd: context.cwd, env, handlers: createAresMcp(env, http, { env }, background).handlers };
+      sessions.set(context, session);
+    }
+    const current = session;
+    return withMcpSession(current, () => current.handlers[name]!(args));
+  }]));
+  return { ...lifecycle, handlers };
 }
