@@ -116,14 +116,14 @@ export function findCommand(args: string[]): { spec: CommandSpec; rest: string[]
 export const GLOBAL_HELP_FLAGS = {
   "--json": "Print the result as compact JSON when supported",
   "--color": "Set color to auto, always or never",
-  "--arxiv": "Resolve an exact arXiv identifier",
-  "--doi": "Resolve an exact DOI",
-  "--isbn": "Resolve an exact ISBN",
   "--ascii": "Use ASCII markers",
   "--help": "Show command help",
 } as const;
 
 export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  "--arxiv": "Resolve an exact arXiv identifier",
+  "--doi": "Resolve an exact DOI",
+  "--isbn": "Resolve an exact ISBN",
   "--apply": "Apply the integration changes",
   "--attempts": "Select attempt IDs as ID[,ID...]",
   "--autonomy": "Set the initial autonomy policy",
