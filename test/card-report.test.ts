@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
@@ -81,4 +81,35 @@ test("mixed bylines preserve personal authors and brace organizations in place",
   expect(ops.cardReport(dir, "csv").text).toContain('"Smith, 2025"');
   const bib = await ops.bib(dir, ctx);
   expect(readTextBounded(bib.path, 16 * 1024 * 1024)).toContain(`author = {Smith, Ann and Lee, Bo and {${org}}}`);
+});
+
+test("oversized encoded history drops oldest cards and preserves the newest prior bytes", async () => {
+  const { dir, ctx } = await study();
+  await ops.litAdd(dir, { doi: id.slice(4) }, ctx);
+  await ops.screen(dir, [id], "include", undefined, ctx);
+  await ops.card(dir, id, { summary: "Initial" }, ctx);
+  const path = cardPath(dir, id);
+  let prior = "";
+  for (let i = 0; i < 8; i++) {
+    const prefix = JSON.stringify({ id, summary: `Old ${i}`, claims: [] });
+    prior = prefix + "\n".repeat(65_536 - Buffer.byteLength(prefix));
+    writeFileSync(path, prior);
+    await ops.card(dir, id, { summary: `New ${i}` }, ctx, "Fixture overwrite");
+  }
+  const history = JSON.parse(readTextBounded(cardHistoryPath(dir, id), 1024 * 1024));
+  expect(history).toHaveLength(7);
+  expect(history.at(-1)?.prior).toBe(prior);
+  expect(history[0]?.prior).toContain("Old 1");
+});
+
+test("card reports continue past an unreadable included card", async () => {
+  const { dir, ctx } = await study();
+  await ops.litAdd(dir, { doi: id.slice(4) }, ctx);
+  const first = loadCandidates(dir)[0]!;
+  const second = { ...first, id: "doi:10.1234/synthetic-other", status: "included" as const };
+  saveCandidates(dir, [{ ...first, status: "included" }, second]);
+  await ops.card(dir, id, { summary: "Unreadable card" }, ctx);
+  await ops.card(dir, second.id, { summary: "Readable card" }, ctx);
+  writeFileSync(cardPath(dir, id), "{");
+  expect(ops.cardReport(dir, "csv")).toMatchObject({ rows: 1, unreadableCards: [id], text: expect.stringContaining("Readable card") });
 });

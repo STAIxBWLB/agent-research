@@ -120,11 +120,11 @@ export async function searchSource(http: Http, source: SourceName, query: string
       const result = await http.text(url);
       const feed = result.body === undefined ? undefined : parseArxiv(result.body);
       if (feed?.errors) {
-        if (retry) throw new HttpError("format", SEARCH_HOST.arxiv, result.status);
+        if (retry) throw new HttpError("format", SEARCH_HOST.arxiv);
         throw new Error("arxiv: query error");
       }
       if (feed && !feed.complete) {
-        if (retry) throw new HttpError("format", SEARCH_HOST.arxiv, result.status);
+        if (retry) throw new HttpError("format", SEARCH_HOST.arxiv);
         throw new Error("arxiv: incomplete response");
       }
       return feed?.entries ?? [];

@@ -14,9 +14,10 @@ export interface PaperDependencyHit {
 }
 
 /** Literal citation presence and current verification only; dependency names are never matched to prose. */
-export function paperDependencyFindings(citationText: string, plan: PaperPlan, candidates: Candidate[], protocolMetrics: readonly string[]): PaperDependencyHit[] {
+export function paperDependencyFindings(citationText: string, plan: PaperPlan, candidates: Candidate[], protocolMetrics: readonly string[], eligible = isVerified): PaperDependencyHit[] {
   const dependencies = plan.dependencies ?? [];
   if (!dependencies.length) return [];
+  const documentKeys = new Set(candidates.flatMap(candidate => candidate.document && candidate.citekey ? [candidate.citekey] : []));
   const occurring = new Set(citationOccurrences(citationText).map(hit => hit.key)), verified = new Map<string, boolean>(), hits: PaperDependencyHit[] = [];
   for (const dependency of dependencies) {
     if (!dependency.cites?.length) continue;
@@ -26,7 +27,7 @@ export function paperDependencyFindings(citationText: string, plan: PaperPlan, c
       let current = verified.get(key);
       if (current === undefined) {
         const matches = candidates.filter(candidate => candidate.citekey === key);
-        current = matches.length === 1 && matches[0]!.status === "included" && isVerified(matches[0]!);
+        current = matches.length === 1 && matches[0]!.status === "included" && eligible(matches[0]!);
         verified.set(key, current);
       }
       if (!current) stale ??= key;
@@ -34,7 +35,7 @@ export function paperDependencyFindings(citationText: string, plan: PaperPlan, c
     if (absent) hits.push({code: "uncited-dependency", severity: "blocking", dependencyId: dependency.id, start: 0, end: 0,
       message: `dependency ${dependency.id.slice(0, 64)} (${dependency.kind}) has no citation in the manuscript; cite @${dependency.cites[0]!.slice(0, 80)} or another of its keys in prose, or replace its cites with a written waiver`});
     else if (stale) hits.push({code: "uncited-dependency", severity: "blocking", dependencyId: dependency.id, start: 0, end: 0,
-      message: `dependency ${dependency.id.slice(0, 64)} citation @${stale.slice(0, 80)} is no longer included and identifier-verified; re-verify it with ares lit verify, route another verified key, or write a waiver`});
+      message: `dependency ${dependency.id.slice(0, 64)} citation @${stale.slice(0, 80)} is no longer included and ${documentKeys.has(stale) ? "document-verified" : "identifier-verified"}; re-verify it with ares lit verify, route another verified key, or write a waiver`});
   }
   const declared = new Set(dependencies.filter(dependency => dependency.kind === "metric").map(dependency => dependency.name));
   for (const metric of protocolMetrics) {

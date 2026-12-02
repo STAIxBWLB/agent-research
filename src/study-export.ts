@@ -264,7 +264,7 @@ function readBundle(dirArg: string, maxFileBytes: number) {
       final: experiment && existsSync(finalResultPath(dir)) ? closedResult("final", () => readClosedFinal(dir)) : null,
     }, null, 2) + "\n",
     "reviews.jsonl": lines(reviewRows.map(({ sections: _s, openSections: _o, ...row }) => row)),
-    "evidence.json": JSON.stringify(surveyEvidence.length ? { ...(paperEvidence ?? { v: 1 }), surveyEvidence } : paperEvidence, null, 2) + "\n",
+    "evidence.json": JSON.stringify(surveyEvidence.length ? { ...(paperEvidence ?? { kind: "survey-evidence-only" }), surveyEvidence } : paperEvidence, null, 2) + "\n",
   };
   const manifest: BundleManifest = {
     bundle: 1, formats: { ...FORMAT_VERSIONS }, studyIdSha256: sha256(study.id), mode: study.mode,

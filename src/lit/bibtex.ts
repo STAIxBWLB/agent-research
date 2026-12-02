@@ -60,13 +60,18 @@ export function escapeBib(text: string): string {
   return text.replace(/\uE000/g, "").replace(/\\/g, "\uE000").replace(/([{}&%$#_])/g, "\\$1").replace(/~/g, "\\textasciitilde{}").replace(/\^/g, "\\textasciicircum{}").replace(/\uE000/g, "\\textbackslash{}");
 }
 
+// The verbatim fields preserve URI punctuation. Encode only unsafe field delimiters and controls.
+function bibVerbatim(value: string): string {
+  return value.replace(/[{}\\\p{Cc}]/gu, character => encodeURIComponent(character));
+}
+
 export function bibEntry(c: Candidate): string {
   if (c.document) {
     const d = c.document;
     const fields = [
       ["author", `{${escapeBib(d.publisher)}}`], ["title", `{${escapeBib(d.title)}}`],
       [d.type === "techreport" ? "institution" : "publisher", escapeBib(d.publisher)],
-      ["year", String(d.year)], ["url", escapeBib(d.url)], ["urldate", d.accessedAt!.slice(0, 10)],
+      ["year", String(d.year)], ["url", bibVerbatim(d.url)], ["urldate", d.accessedAt!.slice(0, 10)],
       ...(d.issueDate ? [["date", d.issueDate]] : [["version", escapeBib(d.version!)]]),
     ];
     return `@${d.type}{${c.citekey},\n${fields.map(([key, value]) => `  ${key} = {${value}}`).join(",\n")}\n}\n`;
@@ -81,7 +86,7 @@ export function bibEntry(c: Candidate): string {
   if (year !== undefined) fields.push(["year", String(year)]);
   const venue = meta?.venue ?? c.venue;
   if (venue) fields.push([kind === "article" ? "journal" : kind === "inproceedings" ? "booktitle" : "publisher", escapeBib(venue)]);
-  if (c.doi) fields.push(["doi", escapeBib(c.doi)]);
+  if (c.doi) fields.push(["doi", bibVerbatim(c.doi)]);
   if (c.arxivId) { fields.push(["eprint", escapeBib(c.arxivId)], ["archiveprefix", "arXiv"]); if (!c.doi) fields.push(["url", `https://arxiv.org/abs/${c.arxivId}`]); }
   return `@${kind}{${c.citekey},\n${fields.map(([k, v]) => `  ${k} = {${v}}`).join(",\n")}\n}\n`;
 }

@@ -42,6 +42,10 @@ export function normArxiv(id: string | undefined): string | undefined {
   return value || undefined;
 }
 
+export function arxivIdFromDoi(doi: string | undefined): string | undefined {
+  return normArxiv(doi ? ARXIV_DOI.exec(doi)?.[1] : undefined);
+}
+
 export function normalizeIsbn(value: string): string | undefined {
   const raw = value.toUpperCase().replace(/[\s-]+/g, "");
   const weighted = (digits: string) => [...digits].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0);
@@ -58,8 +62,8 @@ export function cleanRaw(raw: RawCandidate): RawCandidate | undefined {
   const title = raw.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);
   if (!title) return undefined;
   let doi = normDoi(raw.doi), arxivId = normArxiv(raw.arxivId);
-  const arxivDoi = doi && ARXIV_DOI.exec(doi);
-  if (arxivDoi) { arxivId ??= normArxiv(arxivDoi[1]); doi = undefined; }
+  const arxivDoi = arxivIdFromDoi(doi);
+  if (arxivDoi) { arxivId ??= arxivDoi; doi = undefined; }
   const cleanAuthor = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, AUTHOR_MAX);
   const byline = raw.authors.map((author, index) => ({ name: cleanAuthor(author), organizational: raw.authorOrganizations?.includes(index) === true }))
     .filter(author => author.name).slice(0, AUTHORS_MAX);

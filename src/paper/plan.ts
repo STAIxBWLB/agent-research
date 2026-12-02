@@ -118,7 +118,7 @@ function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<st
   return { keys, seen };
 }
 /** Dependency citations are verified when the plan is set; reads defer so later staleness is a check finding, not a read error. */
-function dependencies(raw: unknown, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean): PaperDependency[] {
+function dependencies(raw: unknown, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean, eligible: (candidate: Candidate) => boolean): PaperDependency[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw) || raw.length > PAPER_PLAN_DEPENDENCIES) invalid("dependencies must be an array of at most 200 entries");
   const ids = new Set<string>();
@@ -132,7 +132,7 @@ function dependencies(raw: unknown, byKey: Map<string, Candidate[]>, verifiedKey
     const base = { id: dependency.id, kind: dependency.kind as PaperDependencyKind, name: dependency.name.trim() };
     if (dependency.cites !== undefined) {
       if (!Array.isArray(dependency.cites) || !dependency.cites.length) invalid("dependency cites must be a nonempty array of citation keys");
-      const { keys } = citationKeys(dependency.cites, "dependency cites", "citation keys must be unique within each dependency", byKey, verifiedKeys, verify);
+      const { keys } = citationKeys(dependency.cites, "dependency cites", "citation keys must be unique within each dependency", byKey, verifiedKeys, verify, eligible);
       return { ...base, cites: keys };
     }
     if (typeof dependency.waiver !== "string" || !dependency.waiver.trim() || dependency.waiver.includes("\0")) invalid("dependency waiver must be nonempty written text without NUL");
@@ -160,7 +160,7 @@ export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolve
     const pointList = points(section.points, seen, pointIds, resolveEvidence, resolutions);
     return { id: section.id, heading: section.heading, cites, ...(pointList.length ? { points: pointList } : {}) };
   });
-  const dependencyList = dependencies(value.dependencies, byKey, new Set(), !deferDependencyCitations);
+  const dependencyList = dependencies(value.dependencies, byKey, new Set(), !deferDependencyCitations, eligible);
   // Presence of the field, even empty, decides the version check: normalization later drops an empty list.
   const declared = value.sections.some(section => plain(section) && Array.isArray(section.points) && section.points.some(point => plain(point) && point.evidencePassages !== undefined));
   if (declared && value.v !== undefined && value.v !== 4) invalid(`version-${value.v} plan cannot contain evidencePassages; omit v or use v: 4 for a claim-passage plan`);

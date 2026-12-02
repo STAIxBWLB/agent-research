@@ -57,6 +57,7 @@ test("invalid tags write nothing and re-screening preserves, replaces and clears
   await ops.scope(dir, { ...question, subquestions: [...question.subquestions].reverse() }, ctx);
   const grouped = JSON.parse((await run(["lit", "flow", dir, "--by", "sq", "--json"], {}, { http })).text);
   expect(grouped.untagged.included).toBe(1);
+  expect(ops.list(dir, {}).candidates[0]).toMatchObject({ sq: [], staleSq: [{ id: "SQ2", stale: true }] });
   await ops.screen(dir, [first], "exclude", undefined, ctx);
   expect(loadCandidates(dir)[0]?.sq).toBeUndefined();
   expect(readLedger(dir).at(-1)?.data.sq).toEqual([]);

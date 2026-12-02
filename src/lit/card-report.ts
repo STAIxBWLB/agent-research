@@ -16,7 +16,7 @@ export function cardReport(dirArg: string, format: "md" | "csv", by?: "sq") {
   const { dir } = openStudy(dirArg);
   const questions = by === "sq" ? scopeSubquestions(readScope(dir)) : [];
   const columns = [...(by === "sq" ? ["Subquestion"] : []), "ID", "Citation", "Title", "Corporate author", "Evidence level", "Summary", "Follow-ups"];
-  const lines: string[] = [];
+  const lines: string[] = [], unreadableCards: string[] = [];
   let bytes = 0, rows = 0;
   const emit = (line: string) => {
     bytes += Buffer.byteLength(line) + 1;
@@ -28,7 +28,9 @@ export function cardReport(dirArg: string, format: "md" | "csv", by?: "sq") {
   if (format === "md") emit(row(columns.map(() => "---")));
   for (const candidate of loadCandidates(dir)) {
     if (candidate.status !== "included") continue;
-    const card = readCard(dir, candidate.id);
+    let card: ReturnType<typeof readCard>;
+    try { card = readCard(dir, candidate.id); }
+    catch { unreadableCards.push(candidate.id); continue; }
     if (!card) continue;
     const fields = [candidate.id, citationLabel(candidate), candidate.title, corporateAuthor(candidate) ?? "",
       card.evidenceLevel ?? "", card.summary, card.followUps?.join(" / ") ?? ""];
@@ -38,5 +40,5 @@ export function cardReport(dirArg: string, format: "md" | "csv", by?: "sq") {
       rows++;
     }
   }
-  return { format, rows, text: lines.join("\n") + "\n" };
+  return { format, rows, text: lines.join("\n") + "\n", unreadableCards };
 }

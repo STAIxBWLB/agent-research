@@ -43,9 +43,9 @@ import { exportBundle } from "./study-export.ts";
 import { existsSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
-import { readScope, scopeSubquestions, scopeHash, setScope } from "./scope.ts";
+import { readScope, scopeSubquestions, scopeHash, setScope, taggedSubquestions } from "./scope.ts";
 import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, isDocumentGate, sha256, withLock, readPlanOwner, StudyLockBusyError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
-import { candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
+import { arxivIdFromDoi, candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
 import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
@@ -354,11 +354,14 @@ export async function litAdd(dirArg: string, options: { doi?: string; arxiv?: st
   const entry = fields[0];
   if (fields.length !== 1 || !entry || !["doi", "arxiv", "isbn"].includes(entry[0]))
     throw new Error("lit add: expected one identifier; pass exactly one of --doi, --arxiv or --isbn");
-  const [kind, raw] = entry as ["doi" | "arxiv" | "isbn", string];
-  const input = boundedText(raw, `lit add --${kind}`, 500);
-  const identifier = kind === "doi" ? normDoi(input) : kind === "arxiv" ? normArxiv(input) : normalizeIsbn(input);
+  const [requestedKind, raw] = entry as ["doi" | "arxiv" | "isbn", string];
+  const input = boundedText(raw, `lit add --${requestedKind}`, 500);
+  const doi = requestedKind === "doi" ? normDoi(input) : undefined;
+  const arxiv = arxivIdFromDoi(doi);
+  const kind = arxiv ? "arxiv" : requestedKind;
+  const identifier = arxiv ?? (kind === "doi" ? doi : kind === "arxiv" ? normArxiv(input) : normalizeIsbn(input));
   if (!identifier || (kind === "doi" && !DOI.test(identifier)) || (kind === "arxiv" && !ARXIV_NEW.test(identifier) && !ARXIV_OLD.test(identifier)))
-    throw new Error(`lit add --${kind}: invalid identifier; pass a valid ${kind} to ares lit add`);
+    throw new Error(`lit add --${requestedKind}: invalid identifier; pass a valid ${requestedKind} to ares lit add`);
   const { dir, study } = openStudy(dirArg);
   return withLock(dir, async () => {
     const approval = requireGate(dir, study, "scope", binder(dir));
@@ -416,10 +419,18 @@ export function list(dirArg: string, options: { status?: string; limit?: number 
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error("--limit: 1..500");
   const all = loadCandidates(dir).filter(c => !options.status || c.status === options.status);
   const verified = referenceEligibility(readLedger(dir));
+  const questions = all.some(c => c.sq?.length) ? scopeSubquestions(readScope(dir)) : [];
+  const tags = (candidate: Candidate) => {
+    if (!Array.isArray(candidate.sq)) return {};
+    const sq = taggedSubquestions(questions, candidate.sq).map(tag => tag.id);
+    const staleSq = candidate.sq.filter(tag => !questions.some(q => q.id === tag.id && q.sha256 === tag.sha256))
+      .map(tag => ({ id: tag.id, stale: true as const }));
+    return { sq, ...(staleSq.length ? { staleSq } : {}) };
+  };
   return {
     total: all.length,
     candidates: all.slice(0, limit).map(c => ({
-      id: c.id, title: c.title, authors: c.authors.slice(0, 5), citationLabel: citationLabel(c), ...(corporateAuthor(c) ? { corporateAuthor: corporateAuthor(c) } : {}), ...(c.isbn ? { isbn: c.isbn } : {}), ...(Array.isArray(c.sq) ? { sq: c.sq.map(tag => tag.id) } : {}), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
+      id: c.id, title: c.title, authors: c.authors.slice(0, 5), citationLabel: citationLabel(c), ...(corporateAuthor(c) ? { corporateAuthor: corporateAuthor(c) } : {}), ...(c.isbn ? { isbn: c.isbn } : {}), ...tags(c), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
       ...(c.reason ? { reason: c.reason } : {}), ...(c.citekey ? { citekey: c.citekey } : {}), ...(c.duplicates?.length ? { duplicates: c.duplicates } : {}),
       verified: isVerified(c), ...(c.document ? { document: c.document, verificationGrade: verified(c) ? "document" : null } : {}), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match, ...(c.verify.via === undefined ? {} : { via: c.verify.via }), ...(c.verify.reason === undefined ? {} : { reason: c.verify.reason }) } } : {}),
       ...(c.abstract ? { abstract: c.abstract.slice(0, 600) } : {}),
@@ -538,7 +549,7 @@ export async function verify(dirArg: string, values: string[], ctx: Ctx) {
     const tally = { ...(documents.length ? { documents } : {}), checked: batch.length, verified: batch.filter(isVerified).length, notFound: batch.filter(c => c.verify?.exists === "no").length,
       unknown: batch.filter(c => c.verify?.exists === "unknown").length, mismatched: batch.filter(c => c.verify?.exists === "yes" && c.verify.match !== "yes").length,
       noIdentifier: batch.filter(c => !c.document && c.verify?.syntax !== "ok").length, remaining: pending.length - batch.length,
-      final: wanted ? 0 : all.filter(c => c.status === "included" && !isVerified(c) && !open(c)).length };
+      final: wanted ? 0 : all.filter(c => !c.document && c.status === "included" && !isVerified(c) && !open(c)).length };
     commit(dir, [candidatesFile(dir, all)], [...approval, { actor: ctx.actor, type: "lit.verify", data: tally }]);
     return { ...tally, results: batch.map(c => ({ id: c.id, ...c.verify })) };
   });

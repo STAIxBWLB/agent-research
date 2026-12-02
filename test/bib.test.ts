@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ops from "../src/commands.ts";
-import { assignCitekeys, escapeBib } from "../src/lit/bibtex.ts";
+import { assignCitekeys, bibEntry, escapeBib } from "../src/lit/bibtex.ts";
 import { loadCandidates, saveCandidates, type Candidate } from "../src/lit/candidates.ts";
 import { fakeHttp, fixture, ok, searchRoutes, status, tempDir } from "./helpers.ts";
 
@@ -81,4 +81,10 @@ describe("AC7 citation check", () => {
     writeFileSync(draft, "[@muster2025crossfamily]\n");
     expect(ops.cite(dir, draft)).toMatchObject({ ok: false, notVerified: ["muster2025crossfamily"] });
   });
+});
+
+test("DOI verbatim fields preserve punctuation and encode structural delimiters", () => {
+  const doi = "10.1234/a_b%20c~d{e}";
+  const c: Candidate = { id: `doi:${doi}`, doi, title: "Synthetic", authors: [], sources: [], addedAt: "", status: "included", citekey: "synthetic" };
+  expect(bibEntry(c)).toContain("doi = {10.1234/a_b%20c~d%7Be%7D}");
 });
