@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.8.0] - 2026-12-03
+
+### N-1 compatibility with 0.7.0
+
+- **CLI** 0.8.0 exposes 104 commands and retains all 100 names and usage forms from published 0.7.0. The four additions are `lit add`, `lit document add`, `evidence add` and `evidence list`. Existing stdio invocation is retained. The older line lacks socket flags and the new literature options.
+- **MCP tools** 0.8.0 exposes 99 tools and retains all 95 names and `readOnly` values from published 0.7.0. The new tools are `ares_lit_add`, `ares_lit_document_add`, `ares_evidence_add` and `ares_evidence_list`. The older manifest has no `mcp.shared` or `mcp.env`.
+- **Study and ledger formats** The installed-package test checks survey and experiment study and ledger reads, existing no-input design approval, card-passage study reads and harness round and gate reads without rewrites. Version 0.7.0 rejects the new optional scope keys and card fields when validating those records. It ignores additive screening, candidate and v1 ledger metadata, cannot approve document gates, and cannot resolve survey evidence keys. Regenerated bibliographies and study bundles on the older line omit document-grade entries or survey projections, respectively, and DOI spelling uses 0.7.0 escaping. See the entries below for the detailed limits.
+
 - Preserve verbatim URL and DOI punctuation in generated BibTeX. Structural delimiters are percent-encoded. N-1 (0.7.0) can read the unchanged candidate data but regenerates DOI fields with its older TeX escaping and omits document-grade references.
 - An export with survey evidence and no paper build uses `kind: "survey-evidence-only"` instead of a paper-evidence version marker. Bundles with a build retain their existing envelope. N-1 (0.7.0) ignores the survey registry and regenerates the no-build evidence file as `null`.
 
@@ -22,6 +30,7 @@
 - Improve literature verification (#227) with a conservative subtitle match and DOI metadata fallback through Crossref, doi.org and DataCite. Year matching is unchanged and lookup failures remain unknown. `lit list --json` exposes the consulted registry and a reason code for new unverified results. N-1 (0.7.0) reads the existing candidate record and ignores the additive reason field, while its list output lacks the registry and reason projection.
 
 - Pin `@staix/mcp-stdio` to 1.2.1. Stateless `server/discover` and the `-32022` stateless version refusals now advertise only `2026-07-28`. The 0.7.0 package advertised its initialize-era revisions in those lists as well. Initialize-era negotiation and ares ERROR/LIMIT refusals keep their prior behavior. Stdio negotiation is unchanged by the pin.
+
 ## [0.7.0] - 2026-12-02
 
 ### N-1 compatibility with 0.6.0
