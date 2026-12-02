@@ -1,10 +1,11 @@
 import { candidatesPath, includedHash, isVerified, loadCandidates, type Candidate } from "./candidates.ts";
+import { referenceEligibility } from "./documents.ts";
 import { countCards } from "./cards.ts";
 import { readScope, scopeSubquestions, taggedSubquestions } from "../scope.ts";
 import { gateState, openStudy, readLedger, type LedgerEvent } from "../study.ts";
 
 /** Fields available as {{n:lit.flow.<field>}}; excluded.<code> is added per declared code plus "uncoded". */
-export const FLOW_FIELDS = ["records", "duplicates", "unique", "screened", "excluded", "unscreened", "included", "verified", "cards"] as const;
+export const FLOW_FIELDS = ["records", "duplicates", "unique", "screened", "excluded", "unscreened", "included", "verified", "documentVerified", "cards"] as const;
 export type FlowField = typeof FLOW_FIELDS[number];
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
@@ -24,6 +25,7 @@ export function flowFrom(dir: string, events: LedgerEvent[], candidates: Candida
     if (typeof e.data.yearFrom === "number") yearFrom.add(e.data.yearFrom);
   }
   const included = candidates.filter(c => c.status === "included"), excluded = candidates.filter(c => c.status === "excluded");
+  const verified = referenceEligibility(events);
   const codes = scope?.exclusionCodes ?? [];
   // Without declared codes every exclusion is one "uncoded" group; a code no longer declared still counts under its name.
   const excludedByCode: Record<string, number> = Object.fromEntries([...codes.map(c => [c.code, 0] as [string, number]), ["uncoded", 0]]);
@@ -35,6 +37,7 @@ export function flowFrom(dir: string, events: LedgerEvent[], candidates: Candida
     screened: included.length + excluded.length, excluded: excluded.length, excludedByCode,
     exclusionCodes: codes, unscreened: candidates.length - included.length - excluded.length,
     included: included.length, verified: included.filter(isVerified).length,
+    documentVerified: included.filter(c => c.document && verified(c)).length,
     cards: countCards(dir, included.map(c => c.id)),
   };
 }
@@ -60,9 +63,10 @@ export function litFlowBySq(dirArg: string) {
     for (const question of active) buckets.get(question.id)!.push(candidate);
     if (!active.length) untagged.push(candidate);
   }
+  const events = readLedger(dir), hasDocuments = included.some(c => c.document);
   const counts = (group: Candidate[]) => {
-    const flow = flowFrom(dir, [], group);
-    return { included: flow.included, verified: flow.verified, cards: flow.cards };
+    const flow = flowFrom(dir, events, group);
+    return { included: flow.included, verified: flow.verified, cards: flow.cards, ...(hasDocuments ? { documentVerified: flow.documentVerified } : {}) };
   };
   return { by: "sq" as const, rows: questions.map(({ id, text }) => ({ id, text, ...counts(buckets.get(id)!) })),
     untagged: counts(untagged), totals: counts(included) };
@@ -91,6 +95,7 @@ export function flowMarkdown(dirArg: string): string {
     ["Records not yet screened", n("unscreened")],
     ["Studies included", n("included")],
     ["Included with verified identifiers", n("verified")],
+    ...(flow.documentVerified ? [["Included with verified documents", n("documentVerified")] as [string, string]] : []),
     ["Included with extraction cards", n("cards")],
   ];
   return ["| Stage | Count |", "| --- | --- |", ...rows.map(([stage, value]) => `| ${stage} | ${value} |`)].join("\n") + "\n";

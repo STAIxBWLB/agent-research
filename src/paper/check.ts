@@ -3,8 +3,9 @@ import { inspectFigures, type FigureFindingCode, type ImageLink } from "./figure
 import { CopilotAcceptError } from "../copilot.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { openStudy, readTextBounded, sha256 } from "../study.ts";
+import { openStudy, readLedger, readTextBounded, sha256 } from "../study.ts";
 import { loadCandidates } from "../lit/candidates.ts";
+import { referenceEligibility } from "../lit/documents.ts";
 import { checkCitations, citationOccurrences } from "../lit/cite.ts";
 import { readCard } from "../lit/cards.ts";
 import { readProtocol } from "../exp/protocol.ts";
@@ -177,7 +178,8 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
     if (placeholder.kind === "number") mark(citationMask, placeholder.start, placeholder.end);
   }
   for (const problem of parsed.findings) { mark(numberMask, problem.start, problem.end); mark(citationMask, problem.start, problem.end); }
-  const citationText = blank(manuscript, citationMask), candidates = loadCandidates(dir), citations = checkCitations(citationText, candidates);
+  const citationText = blank(manuscript, citationMask), candidates = loadCandidates(dir);
+  const eligible = referenceEligibility(readLedger(dir)), citations = checkCitations(citationText, candidates, eligible);
   const plan = doc === "manuscript" ? readPaperPlanCheckSnapshot(dir, candidates) : undefined;
   const groups = new Map<number, number>();
   for (const hit of citationOccurrences(citationText)) {
@@ -217,7 +219,7 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
   for (const hit of hygieneFindings(manuscript, hiddenCode, masks.mask, citationText, settings)) {
     findings.push({ code: hit.code, severity: settings.blocking.includes(hit.code) ? "blocking" : "warning", section: hit.section, start: hit.start, end: hit.end, ...location(hit.start), message: hit.message });
   }
-  if (plan) for (const hit of paperPlanFindings(manuscript, masks.headingHidden, citationText, plan.plan, candidates)) findings.push({...hit, ...location(hit.start)});
+  if (plan) for (const hit of paperPlanFindings(manuscript, masks.headingHidden, citationText, plan.plan, candidates, eligible)) findings.push({...hit, ...location(hit.start)});
   if (plan) for (const hit of paperPointFindings(dir, manuscript, masks.anchorHidden, masks.headingHidden, citationText, plan.plan)) findings.push({...hit, ...location(hit.start)});
   const claimPassages: ClaimPassageEvidence[] = [];
   if (plan) { const result = paperPassageFindings(dir, manuscript, masks.headingHidden, citationText, plan.plan, candidates); for (const hit of result.hits) findings.push({...hit, ...location(hit.start)}); claimPassages.push(...result.passages); }

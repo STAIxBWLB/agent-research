@@ -2,8 +2,9 @@ import { figureCoverage, validateFigures, type PaperFigure } from "./figures.ts"
 import { resolvePointEvidence, pointEvidenceAdvice, type PointEvidenceResolution } from "./point-evidence.ts";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { commit, openStudy, plain, readBytesBounded, sha256, type Actor } from "../study.ts";
+import { commit, openStudy, plain, readBytesBounded, readLedger, sha256, type Actor } from "../study.ts";
 import { isVerified, loadCandidates, type Candidate } from "../lit/candidates.ts";
+import { referenceEligibility } from "../lit/documents.ts";
 
 export const PAPER_DEPENDENCY_KINDS = ["dataset", "metric", "baseline", "model", "method", "software"] as const;
 export type PaperDependencyKind = typeof PAPER_DEPENDENCY_KINDS[number];
@@ -89,7 +90,7 @@ function points(raw: unknown, scope: ReadonlySet<string>, ids: Set<string>, reso
     return { id: point.id, claim: point.claim, requires, ...(evidence === undefined ? {} : { evidence }), ...(passages.length ? { evidencePassages: passages } : {}) };
   });
 }
-function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean): { keys: string[]; seen: Set<string> } {
+function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean, eligible = isVerified): { keys: string[]; seen: Set<string> } {
   if (!Array.isArray(raw) || raw.length > PAPER_PLAN_CITES) invalid(`${label} must be an array of at most 300 citation keys`);
   const seen = new Set<string>();
   const keys = raw.map((key): string => {
@@ -102,7 +103,9 @@ function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<st
     if (!verifiedKeys.has(key)) {
       const candidate = matches[0]!;
       if (candidate.status !== "included") invalid("scope reference is excluded or unscreened; include it through ares lit screen before routing it");
-      if (!isVerified(candidate)) invalid("scope reference is not identifier-verified or its verification is stale");
+      if (!eligible(candidate)) invalid(candidate.document
+        ? "scope document has no current grade; run ares lit verify and approve its document gate for the matching file"
+        : "scope reference is not identifier-verified or its verification is stale");
       verifiedKeys.add(key);
     }
     return key;
@@ -132,7 +135,7 @@ function dependencies(raw: unknown, byKey: Map<string, Candidate[]>, verifiedKey
     return { ...base, waiver: dependency.waiver };
   });
 }
-export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolveEvidence?: PaperPointEvidenceResolver, deferDependencyCitations = false): PaperPlan {
+export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolveEvidence?: PaperPointEvidenceResolver, deferDependencyCitations = false, eligible = isVerified, allowStaleDocuments = false): PaperPlan {
   const value = object(raw, ["v", "sections", "dependencies", "figures"], "plan");
   if (value.v !== undefined && value.v !== 1 && value.v !== 2 && value.v !== 3 && value.v !== 4) invalid("unsupported plan version; use a compatible version-1 to version-4 plan reader, keeping unsupported plan bytes unchanged");
   if (!Array.isArray(value.sections) || value.sections.length > PAPER_PLAN_SECTIONS) invalid("sections must be an array of at most 64 sections");
@@ -148,11 +151,11 @@ export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolve
     if (ids.has(section.id)) invalid("section ids must be unique"); ids.add(section.id);
     if (typeof section.heading !== "string" || !section.heading.length || section.heading.trim() !== section.heading || section.heading.includes("\0")) invalid("section heading must be nonempty exact text without outer whitespace or NUL");
     if (headings.has(section.heading)) invalid("section headings must be unique exact text"); headings.add(section.heading);
-    const { keys: cites, seen } = citationKeys(section.cites, "section cites", "citation keys must be unique within each section", byKey, verifiedKeys, true);
+    const { keys: cites, seen } = citationKeys(section.cites, "section cites", "citation keys must be unique within each section", byKey, verifiedKeys, true, candidate => (allowStaleDocuments && !!candidate.document) || eligible(candidate));
     const pointList = points(section.points, seen, pointIds, resolveEvidence, resolutions);
     return { id: section.id, heading: section.heading, cites, ...(pointList.length ? { points: pointList } : {}) };
   });
-  const dependencyList = dependencies(value.dependencies, byKey, verifiedKeys, !deferDependencyCitations);
+  const dependencyList = dependencies(value.dependencies, byKey, new Set(), !deferDependencyCitations);
   // Presence of the field, even empty, decides the version check: normalization later drops an empty list.
   const declared = value.sections.some(section => plain(section) && Array.isArray(section.points) && section.points.some(point => plain(point) && point.evidencePassages !== undefined));
   if (declared && value.v !== undefined && value.v !== 4) invalid(`version-${value.v} plan cannot contain evidencePassages; omit v or use v: 4 for a claim-passage plan`);
@@ -197,7 +200,7 @@ function snapshot(dir: string, candidates: Candidate[] | undefined, strictEviden
   catch { invalid("paper/plan.json is not valid UTF-8 JSON"); }
   if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3 && raw.v !== 4)) invalid("stored plan must carry supported v: 1, v: 2, v: 3 or v: 4; use paper plan set to version an unversioned input, or a compatible ares reader while keeping unsupported version bytes unchanged");
   const resolver: PaperPointEvidenceResolver = strictEvidence ? ref => resolvePointEvidence(target.dir, ref) : () => ({ resolved: true });
-  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true);
+  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true, referenceEligibility(readLedger(target.dir)), !strictEvidence);
   if (plan.v !== raw.v) invalid("stored plan version does not match its declared content; use paper plan set to normalize the known plan format");
   return { plan, sha256: sha256(bytes) };
 }
@@ -205,9 +208,9 @@ export function readPaperPlanSnapshot(dir: string, candidates?: Candidate[]): Pa
 /** Paper check validates all plan syntax/references, then reports evidence disappearance as findings. */
 export function readPaperPlanCheckSnapshot(dir: string, candidates?: Candidate[]): PaperPlanSnapshot | undefined { return snapshot(dir, candidates, false); }
 export function readPaperPlan(dir: string, candidates?: Candidate[]): PaperPlan | undefined { return readPaperPlanSnapshot(dir, candidates)?.plan; }
-export function paperPlanCoverage(plan: PaperPlan, candidates: Candidate[]): { routed: number; total: number } {
+export function paperPlanCoverage(plan: PaperPlan, candidates: Candidate[], eligible = isVerified): { routed: number; total: number } {
   const routed = new Set(plan.sections.flatMap(section => section.cites)), included = candidates.filter(candidate => candidate.status === "included");
-  return { routed: included.filter(candidate => !!candidate.citekey && routed.has(candidate.citekey) && isVerified(candidate)).length, total: included.length };
+  return { routed: included.filter(candidate => !!candidate.citekey && routed.has(candidate.citekey) && eligible(candidate)).length, total: included.length };
 }
 export function paperDependencyCoverage(plan: PaperPlan): PaperDependencyCoverage {
   const dependencies = plan.dependencies ?? [];
@@ -215,7 +218,7 @@ export function paperDependencyCoverage(plan: PaperPlan): PaperDependencyCoverag
 }
 /** Caller owns the study lock. All validation precedes the command's one file+event commit. */
 export function setPaperPlan(dirArg: string, raw: unknown, actor: Actor): PaperPlan {
-  const { dir } = openStudy(dirArg), plan = validatePaperPlan(raw, currentCandidates(dir), ref => resolvePointEvidence(dir, ref)), target = address(dir);
+  const { dir } = openStudy(dirArg), plan = validatePaperPlan(raw, currentCandidates(dir), ref => resolvePointEvidence(dir, ref), false, referenceEligibility(readLedger(dir))), target = address(dir);
   if (target.present) {
     let previous: unknown;
     try { previous = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(readBytesBounded(target.file, PAPER_PLAN_BYTES, {noFollow: true}))); }
@@ -229,5 +232,5 @@ export function setPaperPlan(dirArg: string, raw: unknown, actor: Actor): PaperP
 }
 export function showPaperPlan(dirArg: string): PaperPlanView {
   const { dir } = openStudy(dirArg), candidates = currentCandidates(dir), plan = readPaperPlan(dir, candidates);
-  return { plan: plan ?? null, coverage: paperPlanCoverage(plan ?? { v: 1, sections: [] }, candidates), dependencyCoverage: paperDependencyCoverage(plan ?? { v: 1, sections: [] }), ...(plan?.figures === undefined ? {} : { figureCoverage: figureCoverage(dir, plan.figures) }) };
+  return { plan: plan ?? null, coverage: paperPlanCoverage(plan ?? { v: 1, sections: [] }, candidates, referenceEligibility(readLedger(dir))), dependencyCoverage: paperDependencyCoverage(plan ?? { v: 1, sections: [] }), ...(plan?.figures === undefined ? {} : { figureCoverage: figureCoverage(dir, plan.figures) }) };
 }
