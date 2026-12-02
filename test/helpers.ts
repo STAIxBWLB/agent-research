@@ -28,7 +28,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 export function tempDir(): string { const dir = mkdtempSync(join(tmpdir(), "ares-test-")); dirs.push(dir); return dir; }
 
-export type Route = { status: number; body?: string } | "network";
+export type Route = { status: number; body?: string; headers?: Record<string, string> } | "network";
 /** A fetch that answers by URL prefix and records every requested URL. Unrouted URLs fail the test loudly. */
 export function fakeHttp(routes: [string, Route][], env: NodeJS.ProcessEnv = {}, pacing?: HttpPacing) {
   // Each fixture owns virtual time; tests can explicitly share an injected limiter.
@@ -41,7 +41,7 @@ export function fakeHttp(routes: [string, Route][], env: NodeJS.ProcessEnv = {},
     if (!hit) throw new Error(`unrouted request: ${url}`);
     const route = hit[1];
     if (route === "network") throw new TypeError("connection refused");
-    return new Response(route.body ?? "", { status: route.status });
+    return new Response(route.body ?? "", { status: route.status, headers: route.headers });
   };
   return { http: createHttp(env, fetchImpl, pacing), requested };
 }
