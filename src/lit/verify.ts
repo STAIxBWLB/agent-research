@@ -68,7 +68,7 @@ export function parseDatacite(body: unknown): Registry {
 }
 
 const DOI_METADATA_HOSTS = ["doi.org", "api.crossref.org", "data.crossref.org", "api.datacite.org", "data.datacite.org", "www.medra.org"];
-const REGISTRY_HOST = { crossref: "api.crossref.org", "doi.org": "doi.org", datacite: "api.datacite.org", arxiv: "export.arxiv.org" };
+export const REGISTRY_HOST = { crossref: "api.crossref.org", "doi.org": "doi.org", datacite: "api.datacite.org", arxiv: "export.arxiv.org" };
 type RegistryVia = NonNullable<Verification["via"]>;
 const unknown = (via: RegistryVia, checkedAt: string, error: unknown, responseStatus?: number): Verification => {
   const kind = error instanceof HttpError ? error.kind : "format";
@@ -77,8 +77,8 @@ const unknown = (via: RegistryVia, checkedAt: string, error: unknown, responseSt
     reason: kind === "format" ? "invalid-metadata" : "registry-error",
     error: `${REGISTRY_HOST[via]}: ${kind}${status === undefined ? "" : ` ${status}`}` };
 };
-const found = (c: Candidate, via: RegistryVia, registry: Registry, checkedAt: string): Verification =>
-  ({ syntax: "ok", exists: "yes", via, registry, checkedAt, ...compareRegistry(c, registry) });
+const found = (via: RegistryVia, registry: Registry, checkedAt: string): Verification =>
+  ({ syntax: "ok", exists: "yes", match: "unknown", via, registry, checkedAt });
 
 function parseDoiMetadata(body: unknown, doi: string): Registry {
   const item = record(body);
@@ -87,19 +87,19 @@ function parseDoiMetadata(body: unknown, doi: string): Registry {
   return parseCrossref({ message: { ...item, created: undefined } });
 }
 
-async function verifyDoi(http: Http, c: Candidate, now: string): Promise<Verification> {
-  const doi = encodeURIComponent(c.doi!).replace(/%2F/gi, "/");
+async function lookupDoi(http: Http, identifier: string, now: string): Promise<Verification> {
+  const doi = encodeURIComponent(identifier).replace(/%2F/gi, "/");
   let via: RegistryVia = "crossref", resolverFailure: Verification | undefined, responseStatus: number | undefined;
   try {
     const crossref = await http.json(`https://api.crossref.org/works/${doi}`);
     responseStatus = crossref.status;
-    if (crossref.body !== undefined) return found(c, via, parseCrossref(crossref.body), now);
+    if (crossref.body !== undefined) return found(via, parseCrossref(crossref.body), now);
     via = "doi.org";
     responseStatus = undefined;
     try {
       const resolver = await http.json(`https://doi.org/${doi}`, { accept: "application/vnd.citationstyles.csl+json" }, DOI_METADATA_HOSTS);
       responseStatus = resolver.status;
-      if (resolver.body !== undefined) return found(c, via, parseDoiMetadata(resolver.body, c.doi!), now);
+      if (resolver.body !== undefined) return found(via, parseDoiMetadata(resolver.body, identifier), now);
     } catch (error) {
       resolverFailure = unknown(via, now, error, responseStatus);
     }
@@ -107,14 +107,14 @@ async function verifyDoi(http: Http, c: Candidate, now: string): Promise<Verific
     responseStatus = undefined;
     const datacite = await http.json(`https://api.datacite.org/dois/${doi}`);
     responseStatus = datacite.status;
-    if (datacite.body !== undefined) return found(c, via, parseDatacite(datacite.body), now);
+    if (datacite.body !== undefined) return found(via, parseDatacite(datacite.body), now);
     if (resolverFailure) return resolverFailure;
     return { syntax: "ok", exists: "no", match: "unknown", via, checkedAt: now, reason: "not-found" };
   } catch (error) { return unknown(via, now, error, responseStatus); }
 }
 
 /** One arXiv request per batch of up to 50 ids. A missing id is `no` only when arXiv answered with a valid feed. */
-async function verifyArxiv(http: Http, batch: Candidate[], now: string, sleep: (ms: number) => Promise<void>): Promise<Map<string, Verification>> {
+async function lookupArxiv(http: Http, batch: Pick<Candidate, "id" | "arxivId">[], now: string, sleep: (ms: number) => Promise<void>): Promise<Map<string, Verification>> {
   const out = new Map<string, Verification>();
   for (let i = 0; i < batch.length; i += ARXIV_BATCH) {
     if (i) await sleep(3000); // arXiv asks for three seconds between requests
@@ -127,7 +127,7 @@ async function verifyArxiv(http: Http, batch: Candidate[], now: string, sleep: (
       for (const c of slice) {
         const entry = feed.entries.find(e => e.arxivId === c.arxivId);
         out.set(c.id, entry
-          ? found(c, "arxiv", { title: entry.title, authors: entry.authors, ...(entry.year !== undefined ? { year: entry.year } : {}), type: "arxiv" }, now)
+          ? found("arxiv", { title: entry.title, authors: entry.authors, ...(entry.year !== undefined ? { year: entry.year } : {}), type: "arxiv" }, now)
           : { syntax: "ok", exists: "no", match: "unknown", via: "arxiv", checkedAt: now, reason: "not-found" });
       }
     } catch (error) {
@@ -137,16 +137,26 @@ async function verifyArxiv(http: Http, batch: Candidate[], now: string, sleep: (
   return out;
 }
 
+/** Lookup only. Verification separately compares observed metadata to the stored candidate. */
+export async function lookupIdentifier(http: Http, kind: "doi" | "arxiv", value: string): Promise<Verification> {
+  const now = new Date().toISOString();
+  if (kind === "doi") return lookupDoi(http, value, now);
+  return (await lookupArxiv(http, [{ id: value, arxivId: value }], now, async () => {})).get(value)!;
+}
+
 export async function verifyCandidates(http: Http, list: Candidate[], options: { now?: string; sleep?: (ms: number) => Promise<void> } = {}): Promise<Map<string, Verification>> {
   const now = options.now ?? new Date().toISOString(), sleep = options.sleep ?? (ms => new Promise(r => setTimeout(r, ms)));
   const out = new Map<string, Verification>(), arxiv: Candidate[] = [];
   for (const c of list) {
     const s = syntax(c);
     if (s !== "ok") { out.set(c.id, { syntax: s, exists: "unknown", match: "unknown", checkedAt: now, reason: s === "none" ? "no-identifier" : "invalid-identifier" }); continue; }
-    if (c.doi) out.set(c.id, await verifyDoi(http, c, now));
+    if (c.doi) out.set(c.id, await lookupDoi(http, c.doi, now));
     else arxiv.push(c);
   }
-  for (const [id, v] of await verifyArxiv(http, arxiv, now, sleep)) out.set(id, v);
-  for (const c of list) { const v = out.get(c.id); if (v) v.subject = verifySubject(c); }
+  for (const [id, v] of await lookupArxiv(http, arxiv, now, sleep)) out.set(id, v);
+  for (const c of list) { const v = out.get(c.id); if (v) {
+    if (v.registry) Object.assign(v, compareRegistry(c, v.registry));
+    v.subject = verifySubject(c);
+  } }
   return out;
 }

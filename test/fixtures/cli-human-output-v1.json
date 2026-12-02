@@ -283,6 +283,10 @@
     " ares Attempt logs\n\n▸ candidate stdout\nhello world",
     "\u001b[1;34m ares Attempt logs\u001b[0m\n\n\u001b[1;35m▸ candidate stdout\u001b[0m\nhello world"
   ],
+  "lit add": [
+    " ares Lit add\n  ✓  Recorded the candidate · synthetic · available\n    →  ares lit list '/work/synthetic study'",
+    "\u001b[1;34m ares Lit add\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Recorded the candidate · synthetic · available\n    \u001b[36m→  ares lit list '/work/synthetic study'\u001b[0m"
+  ],
   "lit search": [
     " ares Lit search\n  ✓  Recorded the literature search · synthetic · available\n    →  ares lit list '/work/synthetic study'",
     "\u001b[1;34m ares Lit search\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Recorded the literature search · synthetic · available\n    \u001b[36m→  ares lit list '/work/synthetic study'\u001b[0m"

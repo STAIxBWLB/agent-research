@@ -179,7 +179,7 @@ const COMPLETED: Readonly<Record<string, string>> = {
   selection: "Saved the selection rule", "selection calibrate": "Recorded the calibration recommendation", "idea categories": "Saved the idea categories",
   "autonomy set": "Saved the autonomy policy", "executor set": "Saved the executor", "runners set": "Saved the runner trust root",
   "gate approve": "Approved the gate", "gate reject": "Rejected the gate",
-  "lit search": "Recorded the literature search", "lit screen": "Recorded the screening decision",
+  "lit add": "Recorded the candidate", "lit search": "Recorded the literature search", "lit screen": "Recorded the screening decision",
   "lit verify": "Checked the selected identifiers", "lit card": "Saved the extraction card", "lit bib": "Built the verified bibliography",
   "plan set": "Saved the study plan", "watch set": "Saved the watch configuration", "paper build": "Built the checked manuscript", "renderer set": "Saved the renderer for this machine", "paper render record": "Recorded the render",
   "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
@@ -190,7 +190,7 @@ const COMPLETED: Readonly<Record<string, string>> = {
 
 const NEXT: Readonly<Record<string, string[]>> = {
   init: ["status"], scope: ["gate", "list"], protocol: ["executor", "check"], "protocol set": ["executor", "check"],
-  "executor set": ["executor", "check"], "lit search": ["lit", "list"], "lit screen": ["lit", "list"], "lit verify": ["lit", "list"],
+  "executor set": ["executor", "check"], "lit add": ["lit", "list"], "lit search": ["lit", "list"], "lit screen": ["lit", "list"], "lit verify": ["lit", "list"],
   "plan set": ["plan", "show"], "watch set": ["watch", "show"], "paper plan set": ["paper", "plan", "show"],
   "paper build": ["review", "show"], "renderer set": ["renderer", "check"], "paper render record": ["paper", "render", "show"], "review add": ["review", "show"], selection: ["investigate", "show"], "idea categories": ["idea", "report"],
   "investigate close": ["investigate", "show"], "attempt reconcile": ["attempt", "list"], "gate approve": ["gate", "list"],
