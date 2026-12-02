@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
@@ -112,4 +113,17 @@ test("card reports continue past an unreadable included card", async () => {
   await ops.card(dir, second.id, { summary: "Readable card" }, ctx);
   writeFileSync(cardPath(dir, id), "{");
   expect(ops.cardReport(dir, "csv")).toMatchObject({ rows: 1, unreadableCards: [id], text: expect.stringContaining("Readable card") });
+  for (const format of ["md", "csv"] as const) {
+    const runExport = (...flags: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../bin/ares.js"),
+      "lit", "card", "export", dir, "--format", format, ...flags], { stdout: "pipe", stderr: "pipe" });
+    const expected = Buffer.from(ops.cardReport(dir, format).text.trimEnd() + "\n");
+    const output = runExport();
+    expect(output.exitCode).toBe(0);
+    expect(output.stdout).toEqual(expected);
+    expect(output.stderr.toString()).toBe(`lit card export: skipped unreadable cards ${JSON.stringify([id])}. Restore each card as a regular JSON file or re-record it with ares lit card, then rerun the export.\n`);
+    const json = runExport("--json");
+    expect(json.exitCode).toBe(0);
+    expect(json.stderr.toString()).toBe("");
+    expect(JSON.parse(json.stdout.toString())).toMatchObject({ unreadableCards: [id] });
+  }
 });

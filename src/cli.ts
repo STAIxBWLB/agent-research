@@ -13,7 +13,7 @@ import { validateExecutionReference } from "./provenance.ts";
 import { detectActor, openStudy, readTextBounded, releaseStudyLocksForExit } from "./study.ts";
 
 const INPUT_BYTES = 65_536;
-export interface Io extends ops.ExperimentRuntime { readStdin?: () => Promise<string>; http?: Http; signal?: AbortSignal }
+export interface Io extends ops.ExperimentRuntime { readStdin?: () => Promise<string>; writeStderr?: (line: string) => void; http?: Http; signal?: AbortSignal }
 
 class UsageError extends Error {}
 
@@ -477,7 +477,11 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
         if (str("--vault") !== undefined || str("--confirm") !== undefined || str("--model-family") !== undefined)
           throw new UsageError("lit card export: choose a local --format report or --vault export");
         const report = ops.cardReport(positional[0]!, format, by);
-        if (!flags["--json"]) return { text: report.text.trimEnd(), code: 0 };
+        if (!flags["--json"]) {
+          if (report.unreadableCards.length)
+            io.writeStderr?.(`lit card export: skipped unreadable cards ${JSON.stringify(report.unreadableCards)}. Restore each card as a regular JSON file or re-record it with ares lit card, then rerun the export.`);
+          return { text: report.text.trimEnd(), code: 0 };
+        }
         result = report;
         break;
       }
@@ -623,7 +627,7 @@ export async function main(args: string[]): Promise<number> {
     ...(process.stdout.isTTY ? { columns: process.stdout.columns } : {}),
   };
   try {
-    const output = await execute(args, env, { readStdin: readStdinBounded, signal: stop.signal }, cli);
+    const output = await execute(args, env, { readStdin: readStdinBounded, writeStderr: line => console.error(line), signal: stop.signal }, cli);
     if (args[0] !== "mcp" || output.text) console.log(output.text);
     return output.code;
   } catch (error) {
