@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add exact DOI, arXiv and ISBN intake with `lit add` and MCP `ares_lit_add` (#222). Re-add merges by identifier, and ISBN aliases share a canonical ISBN-13. N-1 (0.7.0) reads the additive candidate field and the existing v1 ledger envelope, omits the new ISBN list field, and has no exact add command or tool.
+
 - Improve literature verification (#227) with a conservative subtitle match and DOI metadata fallback through Crossref, doi.org and DataCite. Year matching is unchanged and lookup failures remain unknown. `lit list --json` exposes the consulted registry and a reason code for new unverified results. N-1 (0.7.0) reads the existing candidate record and ignores the additive reason field, while its list output lacks the registry and reason projection.
 
 - Pin `@staix/mcp-stdio` to 1.2.1. Stateless `server/discover` and the `-32022` stateless version refusals now advertise only `2026-07-28`. The 0.7.0 package advertised its initialize-era revisions in those lists as well. Initialize-era negotiation and ares ERROR/LIMIT refusals keep their prior behavior. Ares continues to serve stdio without the package's optional skills or Unix socket features.

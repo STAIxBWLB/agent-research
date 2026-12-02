@@ -411,6 +411,15 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 2);
       result = await ops.gateDecide(positional[0]!, positional[1]!, spec.name === "gate approve" ? "approve" : "reject", str("--reason"), ctx);
       break;
+    case "lit add": {
+      count(spec, positional, 1);
+      const identifiers = Object.fromEntries(["doi", "arxiv", "isbn"].flatMap(kind => {
+        const value = str(`--${kind}`);
+        return value === undefined ? [] : [[kind, value]];
+      }));
+      result = await ops.litAdd(positional[0]!, identifiers, ctx);
+      break;
+    }
     case "lit search": {
       count(spec, positional, 2);
       const limit = integer(flags["--limit"], "--limit"), yearFrom = integer(flags["--year-from"], "--year-from");

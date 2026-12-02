@@ -45,11 +45,11 @@ import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
 import { readScope, scopeHash, setScope } from "./scope.ts";
 import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, sha256, withLock, readPlanOwner, StudyLockBusyError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
-import { candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
+import { candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow } from "./lit/flow.ts";
-import { searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
-import { verifyCandidates } from "./lit/verify.ts";
+import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
+import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, renderBib } from "./lit/bibtex.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
 import { cardPath, validateCard } from "./lit/cards.ts";
@@ -313,6 +313,39 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
 
 }
 
+export async function litAdd(dirArg: string, options: { doi?: string; arxiv?: string; isbn?: string }, ctx: Ctx) {
+  const fields = Object.entries(options);
+  const entry = fields[0];
+  if (fields.length !== 1 || !entry || !["doi", "arxiv", "isbn"].includes(entry[0]))
+    throw new Error("lit add: expected one identifier; pass exactly one of --doi, --arxiv or --isbn");
+  const [kind, raw] = entry as ["doi" | "arxiv" | "isbn", string];
+  const input = boundedText(raw, `lit add --${kind}`, 500);
+  const identifier = kind === "doi" ? normDoi(input) : kind === "arxiv" ? normArxiv(input) : normalizeIsbn(input);
+  if (!identifier || (kind === "doi" && !DOI.test(identifier)) || (kind === "arxiv" && !ARXIV_NEW.test(identifier) && !ARXIV_OLD.test(identifier)))
+    throw new Error(`lit add --${kind}: invalid identifier; pass a valid ${kind} to ares lit add`);
+  const { dir, study } = openStudy(dirArg);
+  return withLock(dir, async () => {
+    const approval = requireGate(dir, study, "scope", binder(dir));
+    const scope = readScope(dir)!;
+    let metadata;
+    if (kind === "isbn") metadata = await lookupIsbn(ctx.http, identifier);
+    else {
+      const lookup = await lookupIdentifier(ctx.http, kind, identifier);
+      const via = lookup.via ?? (kind === "doi" ? "crossref" : "arxiv");
+      if (!lookup.registry) {
+        const host = REGISTRY_HOST[via];
+        const detail = lookup.exists === "no" ? `${host}: no record (${kind === "arxiv" ? 200 : 404})` : lookup.error ?? `${host}: lookup failed`;
+        throw new Error(`${detail}; check the identifier or registry and retry ares lit add`);
+      }
+      metadata = { ...lookup.registry, source: via };
+    }
+    const list = loadCandidates(dir), result = mergeExactCandidate(list, metadata, kind, identifier, scope.maxCandidates);
+    const data = { kind, identifier, ...result, via: metadata.source };
+    commit(dir, [candidatesFile(dir, list)], [...approval, { actor: ctx.actor, type: "lit.add", data }]);
+    return data;
+  });
+}
+
 export const queries = (dir: string) => litQueries(dir);
 export const flowMarkdownView = (dir: string) => ({ markdown: flowMarkdown(dir) });
 export const litFlowView = (dir: string) => litFlow(dir);
@@ -325,7 +358,7 @@ export function list(dirArg: string, options: { status?: string; limit?: number 
   return {
     total: all.length,
     candidates: all.slice(0, limit).map(c => ({
-      id: c.id, title: c.title, authors: c.authors.slice(0, 5), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
+      id: c.id, title: c.title, authors: c.authors.slice(0, 5), ...(c.isbn ? { isbn: c.isbn } : {}), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
       ...(c.reason ? { reason: c.reason } : {}), ...(c.citekey ? { citekey: c.citekey } : {}), ...(c.duplicates?.length ? { duplicates: c.duplicates } : {}),
       verified: isVerified(c), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match, ...(c.verify.via === undefined ? {} : { via: c.verify.via }), ...(c.verify.reason === undefined ? {} : { reason: c.verify.reason }) } } : {}),
       ...(c.abstract ? { abstract: c.abstract.slice(0, 600) } : {}),

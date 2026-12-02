@@ -120,3 +120,20 @@ export async function searchSource(http: Http, source: SourceName, query: string
     return { source, ok: false, records: [], error: message };
   }
 }
+
+/** Open Library looks up an edition by exact response key and requires no API credential. */
+export async function lookupIsbn(http: Http, isbn: string): Promise<RawCandidate> {
+  const host = "openlibrary.org", key = `ISBN:${isbn}`;
+  let result;
+  try { result = await http.json(`https://${host}/api/books?bibkeys=${key}&jscmd=data&format=json`, {}, [host]); }
+  catch (error) { throw new Error(`${host}: ${error instanceof HttpError ? error.kind + (error.status ? ` ${error.status}` : "") : "network"}; check the registry and retry ares lit add`); }
+  const records = record(result.body), edition = record(records[key]), title = str(edition.title);
+  if (result.status === 404 || (result.body !== null && typeof result.body === "object" && !Array.isArray(result.body) && Object.keys(records).length === 0))
+    throw new Error(`${host}: no record (${result.status}); check the ISBN and retry ares lit add`);
+  if (!title) throw new Error(`${host}: format ${result.status}; check the registry and retry ares lit add`);
+  const authors = Array.isArray(edition.authors) ? edition.authors.flatMap(value => str(record(value).name) ?? []) : [];
+  const date = str(edition.publish_date), years = date?.match(/\b[1-2][0-9]{3}\b/g);
+  const year = years?.length === 1 ? Number(years[0]) : undefined;
+  const venue = Array.isArray(edition.publishers) ? str(record(edition.publishers[0]).name) : undefined;
+  return { isbn, title, authors, source: "openlibrary", ...(year === undefined ? {} : { year }), ...(venue ? { venue } : {}) };
+}

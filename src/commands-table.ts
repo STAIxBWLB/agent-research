@@ -74,6 +74,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "attempt cancel", summary: "Cancel a running experiment attempt", example: "study attempt-id", usage: "attempt cancel <dir> <id> [--reason TEXT] [--json]", mutates: "network", options: { "--reason": "value", ...json } },
   { name: "attempt reconcile", summary: "Reconcile recorded attempts with the executor", example: "study", usage: "attempt reconcile <dir> [--json]", mutates: "network", options: json },
   { name: "attempt logs", summary: "Read collected attempt logs", example: "study attempt-id", usage: "attempt logs <dir> <id> [--stage candidate|evaluator] [--candidate-stage NAME] [--stream stdout|stderr] [--tail BYTES] [--json]", mutates: false, options: { "--stage": "value", "--candidate-stage": "value", "--stream": "value", "--tail": "value", ...json } },
+  { name: "lit add", summary: "Add one candidate by exact identifier", example: "study --doi 10.1234/example", usage: "lit add <dir> [ --doi DOI | --arxiv ID | --isbn ISBN ] [--json]", mutates: "network", options: { "--doi": "value", "--arxiv": "value", "--isbn": "value", ...json } },
   { name: "lit search", summary: "Search literature sources for candidates", example: "study reproducibility", usage: "lit search <dir> <query> [--source openalex|s2|arxiv|all] [--limit 1..50] [--year-from YYYY] [--intent lexical|semantic|background] [--json]", mutates: "network", options: { "--source": "value", "--limit": "value", "--year-from": "value", "--intent": "value", ...json } },
   { name: "lit queries", summary: "List literature searches and their yield", example: "study", usage: "lit queries <dir> [--json]", mutates: false, options: json },
   { name: "lit flow", summary: "Show the literature screening flow", example: "study", usage: "lit flow <dir> [--markdown] [--json]", mutates: false, options: { "--markdown": "flag", ...json } },
@@ -115,6 +116,9 @@ export function findCommand(args: string[]): { spec: CommandSpec; rest: string[]
 export const GLOBAL_HELP_FLAGS = {
   "--json": "Print the result as compact JSON when supported",
   "--color": "Set color to auto, always or never",
+  "--arxiv": "Resolve an exact arXiv identifier",
+  "--doi": "Resolve an exact DOI",
+  "--isbn": "Resolve an exact ISBN",
   "--ascii": "Use ASCII markers",
   "--help": "Show command help",
 } as const;
