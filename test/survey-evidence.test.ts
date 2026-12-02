@@ -77,6 +77,7 @@ test("duplicate, unknown fields, experiment mode and linked registries refuse wi
   const { dir, ctx } = setup();
   await ops.surveyEvidenceAdd(dir, interview, ctx);
   const before = readLedger(dir);
+  expect(before.at(-1)).toMatchObject({ actor: ctx.actor, type: "survey.evidence.added", data: { key: interview.key, sha256: interview.sha256 } });
   await expect(ops.surveyEvidenceAdd(dir, interview, ctx)).rejects.toThrow("already exists");
   await expect(ops.surveyEvidenceAdd(dir, { ...observation, path: "unwanted" }, ctx)).rejects.toThrow("invalid survey evidence record");
   expect(readLedger(dir)).toEqual(before);
