@@ -45,7 +45,7 @@ describe("search", () => {
     const dir = join(tempDir(), "s");
     ops.init(dir, { question: "Q?", autonomy: "auto" }, { actor: person });
     const fake = fakeHttp(searchRoutes(s2), env);
-    const ctx = { actor: person, http: fake.http };
+    const ctx = { actor: person, http: fake.http, sleep: async () => {} };
     await ops.scope(dir, { question: "Q?", yearFrom: 2020 }, ctx);
     return { dir, ctx, fake };
   }
@@ -53,9 +53,9 @@ describe("search", () => {
     const { dir, ctx } = await approved({}, status(429));
     const result = await ops.search(dir, "agent review", {}, ctx);
     expect(result.sources).toEqual([
-      { source: "openalex", ok: true, returned: 2 },
-      { source: "s2", ok: false, returned: 0, error: "api.semanticscholar.org: rate 429" },
-      { source: "arxiv", ok: true, returned: 2 },
+      { source: "openalex", ok: true, state: "ran", attempts: 1, returned: 2 },
+      { source: "s2", ok: false, state: "skipped", attempts: 3, returned: 0, error: "api.semanticscholar.org: rate 429", warning: "rate-limit" },
+      { source: "arxiv", ok: true, state: "ran", attempts: 1, returned: 2 },
     ]);
     expect(result.candidates).toBe(4);
   });

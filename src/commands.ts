@@ -259,7 +259,9 @@ export async function scope(dirArg: string, raw: unknown, ctx: Ctx) {
   const { dir } = openStudy(dirArg);
   return withLock(dir, () => {
     const result = setScope(dir, raw, ctx.actor);
-    return { ...result, gate: gateState("scope", readLedger(dir), binder(dir)) };
+    const configuredS2 = result.scope.defaultSources?.includes("s2") || Object.values(result.scope.subquestionSources ?? {}).some(sources => sources.includes("s2"));
+    const warnings = configuredS2 && !ctx.http.env.S2_API_KEY?.trim() ? [{ code: "missing-source-key", source: "s2", cause: "Semantic Scholar uses a shared unauthenticated rate limit", nextStep: "set S2_API_KEY or choose different scope sources" }] : [];
+    return { ...result, gate: gateState("scope", readLedger(dir), binder(dir)), ...(warnings.length ? { warnings } : {}) };
   });
 }
 
@@ -287,11 +289,11 @@ export async function gateDecide(dirArg: string, gate: string, decision: "approv
 export async function search(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx) {
   const { dir } = openStudy(dirArg); return withLock(dir, () => searchLocked(dir, query, options, ctx));
 }
-async function searchLocked(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx) {
+async function searchLocked(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx, retryRateLimits = true) {
   const { dir, study } = openStudy(dirArg), q = boundedText(query, "query", 500);
   const intent = options.intent === undefined ? undefined : validateIntent(options.intent);
-  const source = options.source ?? "all";
-  if (source !== "all" && !SOURCES.includes(source as SourceName)) throw new Error("--source: openalex, s2, arxiv or all");
+  const source = options.source;
+  if (source !== undefined && source !== "all" && !SOURCES.includes(source as SourceName)) throw new Error("--source: openalex, s2, arxiv or all");
   const limit = options.limit ?? 20;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("--limit: 1..50");
   if (options.yearFrom !== undefined && (!Number.isSafeInteger(options.yearFrom) || options.yearFrom < 1000 || options.yearFrom > 2100)) throw new Error("--year-from: year 1000..2100");
@@ -300,16 +302,21 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
   const yearFrom = options.yearFrom ?? sc.yearFrom;
   if (yearFrom !== undefined && sc.yearTo !== undefined && yearFrom > sc.yearTo) throw new Error(`--year-from: after the scope's yearTo ${sc.yearTo}`);
   const approval = requireGate(dir, study, "scope", binder(dir));
-  const names = source === "all" ? SOURCES : [source as SourceName];
+  const scoped = sc.subquestionSources && Object.hasOwn(sc.subquestionSources, q) ? sc.subquestionSources[q] : undefined;
+  const names = source === undefined ? scoped ?? sc.defaultSources ?? SOURCES : source === "all" ? SOURCES : [source as SourceName];
+  const retry = retryRateLimits ? { now: ctx.now ?? Date.now, sleep: ctx.sleep ?? (async (ms: number) => { await new Promise(resolve => setTimeout(resolve, ms)); }) } : undefined;
   const results = [];
-  for (const name of names) results.push(await searchSource(ctx.http, name, q, { limit, ...(yearFrom !== undefined ? { yearFrom } : {}), ...(sc.yearTo !== undefined ? { yearTo: sc.yearTo } : {}) }));
+  for (const name of names) results.push(await searchSource(ctx.http, name, q, { limit, ...(retry ? { retry } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(sc.yearTo !== undefined ? { yearTo: sc.yearTo } : {}) }));
   const list = loadCandidates(dir), counts = mergeCandidates(list, results.flatMap(r => r.records), sc.maxCandidates, undefined, nextSearchId(readLedger(dir)));
-  const sources = results.map(r => ({ source: r.source, ok: r.ok, returned: r.records.length, ...(r.error ? { error: r.error } : {}) }));
+  const sources = results.map(r => ({ source: r.source, ok: r.ok, state: r.ok ? "ran" as const : "skipped" as const, attempts: r.attempts ?? 1, returned: r.records.length,
+    ...(r.error ? { error: r.error } : {}), ...(r.warning ? { warning: r.warning } : {}) }));
+  const warnings = sources.flatMap(row => row.warning ? [{ code: row.warning, source: row.source, cause: row.error ?? row.source,
+    nextStep: `retry later with ares lit search <dir> <query> --source ${row.source}` }] : []);
   // A search where every source failed is recorded but is not a success, so it approves nothing.
   const answered = sources.some(r => r.ok);
   // Intent and year-from are added only when given, so a search without them keeps the earlier event shape.
   commit(dir, [candidatesFile(dir, list)], [...(answered ? approval : []), { actor: ctx.actor, type: "lit.search", data: { query: q, ...(intent ? { intent } : {}), ...(options.yearFrom !== undefined ? { yearFrom: options.yearFrom } : {}), sources, ...counts } }]);
-  return { query: q, ...(intent ? { intent } : {}), sources, ...counts, candidates: list.length };
+  return { query: q, ...(intent ? { intent } : {}), sources, ...counts, candidates: list.length, ...(warnings.length ? { warnings } : {}) };
 
 }
 
@@ -794,7 +801,7 @@ function watchRunLocked(dir: string, snapshot: WatchSnapshot, ctx: Ctx) {
   return runWatch(dir, snapshot, ctx.actor, query => {
     // Refresh the held lock between bounded searches, with no recurring timer.
     const time = new Date(); utimesSync(join(dir, ".ares.lock"), time, time);
-    return searchLocked(dir, query.query, query, ctx);
+    return searchLocked(dir, query.query, query, ctx, false);
   });
 }
 export async function watchRun(dirArg: string, ctx: Ctx) {

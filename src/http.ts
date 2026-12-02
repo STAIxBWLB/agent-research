@@ -4,7 +4,7 @@ export type FetchLike = (url: string, init?: { headers?: Record<string, string>;
 export type HttpErrorKind = "network" | "rate" | "server" | "client" | "format";
 /** Errors name the host and status only: request URLs can carry API keys. */
 export class HttpError extends Error {
-  constructor(readonly kind: HttpErrorKind, readonly host: string, readonly status?: number) { super(`${host}: ${kind}${status ? ` ${status}` : ""}`); }
+  constructor(readonly kind: HttpErrorKind, readonly host: string, readonly status?: number, readonly retryAfter?: string) { super(`${host}: ${kind}${status ? ` ${status}` : ""}`); }
 }
 export interface HttpResult<T> { status: number; body: T | undefined }
 export interface Http {
@@ -100,7 +100,7 @@ export function createHttp(env: NodeJS.ProcessEnv = process.env, fetchImpl: Fetc
     }
     const host = current.host;
     if (response.status === 404) return { status: 404, body: undefined };
-    if (response.status === 429) throw new HttpError("rate", host, 429);
+    if (response.status === 429) throw new HttpError("rate", host, 429, response.headers.get("retry-after")?.slice(0, 128));
     if (response.status >= 500) throw new HttpError("server", host, response.status);
     if (response.status !== 200) throw new HttpError("client", host, response.status);
     return { status: 200, body: await readBounded(response, host) };
