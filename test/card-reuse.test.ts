@@ -210,10 +210,15 @@ test("AC2: a reused card never changes verification, screening or gate state", a
   await ops.cardExport(source.dir, [ARX], { vault: "test-vault", confirm: fingerprint }, ctx);
   const target = await study(), candidatesFile = join(target.dir, "literature", "candidates.json");
   await ops.gateDecide(target.dir, "screen", "approve", undefined, target.ctx);
-  const candidates = readFileSync(candidatesFile), gates = JSON.stringify(ops.gateList(target.dir));
+  const candidates = readFileSync(candidatesFile), gates = ops.gateList(target.dir);
   await ops.cardImport(target.dir, [ARX], { vault: "test-vault" }, { ...target.ctx, runner: vault.runner });
   expect(readFileSync(candidatesFile)).toEqual(candidates);
-  expect(JSON.stringify(ops.gateList(target.dir))).toBe(gates);
+  const after = ops.gateList(target.dir);
+  expect(after.map(({ precheck: _precheck, ...gate }) => gate)).toEqual(gates.map(({ precheck: _precheck, ...gate }) => gate));
+  const beforeScreen = gates.find(gate => gate.gate === "screen")!.precheck!;
+  expect(after.find(gate => gate.gate === "screen")?.precheck).toEqual({
+    ...beforeScreen, missingCards: beforeScreen.missingCards.filter(id => id !== ARX), missingCardsCount: beforeScreen.missingCardsCount - 1,
+  });
   const events = readLedger(target.dir).at(-1)!;
   expect(events.type).toBe("lit.card.imported");
   expect(loadCandidates(target.dir).map(c => [c.id, c.status, c.verify?.exists])).toEqual(JSON.parse(candidates.toString()).map((c: { id: string; status: string; verify?: { exists: string } }) => [c.id, c.status, c.verify?.exists]));
