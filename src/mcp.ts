@@ -5,7 +5,8 @@ import type { Readable, Writable } from "node:stream";
 export const FRAME_BYTES = 128 * 1024, RESULT_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_STRING_LENGTH = 65_536;
 export type McpTool = Tool & { annotations: Record<string, boolean> };
-export type McpHandler = Handler;
+/** Ares handlers use their existing runtime closures and ignore the transport's session context. */
+export type McpHandler = (args: Parameters<Handler>[0]) => ReturnType<Handler>;
 export interface McpServerOptions { tools: readonly McpTool[]; handlers: Record<string, McpHandler>; input?: Readable; output?: Writable; name?: string; version?: string }
 export { validArguments };
 
