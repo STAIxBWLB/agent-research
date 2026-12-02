@@ -289,7 +289,7 @@ export async function gateDecide(dirArg: string, gate: string, decision: "approv
 export async function search(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx) {
   const { dir } = openStudy(dirArg); return withLock(dir, () => searchLocked(dir, query, options, ctx));
 }
-async function searchLocked(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx) {
+async function searchLocked(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx, retryRateLimits = true) {
   const { dir, study } = openStudy(dirArg), q = boundedText(query, "query", 500);
   const intent = options.intent === undefined ? undefined : validateIntent(options.intent);
   const source = options.source;
@@ -304,9 +304,9 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
   const approval = requireGate(dir, study, "scope", binder(dir));
   const scoped = sc.subquestionSources && Object.hasOwn(sc.subquestionSources, q) ? sc.subquestionSources[q] : undefined;
   const names = source === undefined ? scoped ?? sc.defaultSources ?? SOURCES : source === "all" ? SOURCES : [source as SourceName];
-  const retry = { now: ctx.now ?? Date.now, sleep: ctx.sleep ?? (async (ms: number) => { await new Promise(resolve => setTimeout(resolve, ms)); }) };
+  const retry = retryRateLimits ? { now: ctx.now ?? Date.now, sleep: ctx.sleep ?? (async (ms: number) => { await new Promise(resolve => setTimeout(resolve, ms)); }) } : undefined;
   const results = [];
-  for (const name of names) results.push(await searchSource(ctx.http, name, q, { limit, retry, ...(yearFrom !== undefined ? { yearFrom } : {}), ...(sc.yearTo !== undefined ? { yearTo: sc.yearTo } : {}) }));
+  for (const name of names) results.push(await searchSource(ctx.http, name, q, { limit, ...(retry ? { retry } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(sc.yearTo !== undefined ? { yearTo: sc.yearTo } : {}) }));
   const list = loadCandidates(dir), counts = mergeCandidates(list, results.flatMap(r => r.records), sc.maxCandidates, undefined, nextSearchId(readLedger(dir)));
   const sources = results.map(r => ({ source: r.source, ok: r.ok, state: r.ok ? "ran" as const : "skipped" as const, attempts: r.attempts ?? 1, returned: r.records.length,
     ...(r.error ? { error: r.error } : {}), ...(r.warning ? { warning: r.warning } : {}) }));
@@ -801,7 +801,7 @@ function watchRunLocked(dir: string, snapshot: WatchSnapshot, ctx: Ctx) {
   return runWatch(dir, snapshot, ctx.actor, query => {
     // Refresh the held lock between bounded searches, with no recurring timer.
     const time = new Date(); utimesSync(join(dir, ".ares.lock"), time, time);
-    return searchLocked(dir, query.query, query, ctx);
+    return searchLocked(dir, query.query, query, ctx, false);
   });
 }
 export async function watchRun(dirArg: string, ctx: Ctx) {
