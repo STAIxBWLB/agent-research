@@ -8,7 +8,7 @@ const root = process.argv[2] ?? ".";
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
 const errors: string[] = [];
 const allowedDependencies = new Map([
-  ["@staix/cli-output", { file: join("src", "cli-output.ts"), version: "0.1.4" }],
+  ["@staix/cli-output", { file: join("src", "cli-output.ts"), version: "0.1.5" }],
   ["@staix/agent-hosts", { file: join("src", "setup.ts"), version: "0.6.0" }],
   ["@staix/mcp-stdio", { file: join("src", "mcp.ts"), version: "0.5.0" }],
 ]);

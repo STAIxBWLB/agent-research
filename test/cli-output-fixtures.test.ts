@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Report, errorLine, errorSpans, lineSpans, markerCell, paint, resolveColor, terminalText, wrap, wrapSpans, type ColorEnv, type MarkerName, type ReportOptions, type Role, type Span } from "@staix/cli-output";
+import { Report, cellWidth, errorLine, errorSpans, lineSpans, markerCell, paint, resolveColor, terminalText, wrap, wrapSpans, type ColorEnv, type MarkerName, type ReportOptions, type Role, type Span } from "@staix/cli-output";
 import { readTextBounded } from "../src/study.ts";
 
 const fixtures = join(dirname(Bun.resolveSync("@staix/cli-output", import.meta.dir)), "..", "fixtures", "v1");
@@ -42,6 +42,11 @@ for (const { id, tool, what, why, options, columns, expected, spans, colored } o
 type TextCase = { id: string; input: string; options?: Parameters<typeof terminalText>[1]; expected: string };
 for (const { id, input, options, expected } of fixture<TextCase[]>("text.json")) {
   test(`cli-output v1 text ${id}`, () => expect(terminalText(input, options)).toBe(expected));
+}
+
+type WidthCase = { id: string; text: string; cells: number };
+for (const { id, text, cells } of fixture<WidthCase[]>("width.json")) {
+  test(`cli-output v1 width ${id}`, () => expect(cellWidth(text)).toBe(cells));
 }
 
 type WrapCase = { id: string; input: string; columns?: number; hang?: number; split?: Parameters<typeof wrap>[5]; expected: string[] };
