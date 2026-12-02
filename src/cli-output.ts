@@ -107,7 +107,7 @@ function gates(report: Report, values: unknown[], context: OutputContext, includ
       ["Missing or unreadable cards", precheck.missingCardsCount, precheck.missingCards],
     ] as const) {
       if (!count) continue;
-      report.note(`${label}: ${text(count)}`, "warn");
+      report.note(`${label}: ${text(count)}`, "warning");
       for (const id of array(ids)) report.note(text(id));
       if (Number(count) > array(ids).length) report.note(`Showing the first ${array(ids).length}`);
     }
@@ -228,7 +228,7 @@ function renderView(report: Report, command: string, result: unknown, context: O
     return;
   }
   if (command === "lit flow" && value.by === "sq") {
-    const rows = [...array(value.rows).map(record), { ...record(value.untagged), id: "Untagged", text: "" }, { ...record(value.totals), id: "Total", text: "" }];
+    const rows: Row[] = [...array(value.rows).map(record), { ...record(value.untagged), id: "Untagged", text: "" }, { ...record(value.totals), id: "Total", text: "" }];
     report.section("Subquestions").table(["ID", "Included", "Verified", "Cards", "Question"], rows.map(row =>
       [text(row.id), text(row.included), text(row.verified), text(row.cards), text(row.text)]), 4, { dropEmptyColumns: false });
     return;
