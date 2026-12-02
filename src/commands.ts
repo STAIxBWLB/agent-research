@@ -40,7 +40,7 @@ import { foldPlan, readPlanState, planGateBinding, prepareControl, type ControlR
 import { setPlan } from "./plan/definition.ts";
 export { manifest } from "./manifest.ts";
 import { exportBundle } from "./study-export.ts";
-import { existsSync, readdirSync, utimesSync } from "node:fs";
+import { existsSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
 import { readScope, scopeSubquestions, scopeHash, setScope } from "./scope.ts";
@@ -50,9 +50,10 @@ import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
 import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
-import { assignCitekeys, renderBib } from "./lit/bibtex.ts";
+import { assignCitekeys, citationLabel, corporateAuthor, renderBib } from "./lit/bibtex.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
-import { cardPath, readCard, validateCard } from "./lit/cards.ts";
+export { cardReport } from "./lit/card-report.ts";
+import { cardPath, cardWriteFiles, countCards, readCard, validateCard } from "./lit/cards.ts";
 import { createVaultClient, exportCards, exportDeadline, exportRefs, importCards, listCards, previewCardExport, previewRefExport } from "./memory/vault-cards.ts";
 import { designBinding, protocolHash, readDesign, readProtocol, setProtocol } from "./exp/protocol.ts";
 import { requireExperiment } from "./study.ts";
@@ -64,7 +65,7 @@ import { assertStudyReadLock, onlyKeys, plain, prepareCommit, type PendingEvent 
 
 export type ExperimentRuntime = Omit<AttemptContext, "actor">;
 export interface Ctx extends ExperimentRuntime { actor: Actor; http: Http; signal?: AbortSignal }
-const MAX_IDS = 200, DRAFT_BYTES = 2 * 1024 * 1024, BIB_BYTES = 16 * 1024 * 1024, CARD_BYTES = 65_536;
+const MAX_IDS = 200, DRAFT_BYTES = 2 * 1024 * 1024, BIB_BYTES = 16 * 1024 * 1024;
 
 export function binder(dir: string, rounds?: readonly HarnessRound[]): Binder {
   let harness = rounds === undefined ? undefined : new Map(rounds.map(round => [round.id, harnessRoundBinding(round)]));
@@ -236,7 +237,7 @@ export const attemptLogs = (dir: string, id: string, options: LogOptions, ctx: C
 
 export function status(dirArg: string) {
   const { dir, study } = openStudy(dirArg), events = readLedger(dir), list = loadCandidates(dir), bind = binder(dir);
-  const cardsDir = join(dir, "literature", "cards"), bibPath = join(dir, "refs", "references.bib");
+  const bibPath = join(dir, "refs", "references.bib");
   const count = (s: Candidate["status"]) => list.filter(c => c.status === s).length;
   const included = list.filter(c => c.status === "included");
   return {
@@ -246,7 +247,7 @@ export function status(dirArg: string) {
     literature: {
       candidates: list.length, new: count("new"), included: included.length, excluded: count("excluded"),
       verified: included.filter(isVerified).length, unverified: included.filter(c => !isVerified(c)).length,
-      cards: existsSync(cardsDir) ? readdirSync(cardsDir).filter(f => f.endsWith(".json")).length : 0,
+      cards: countCards(dir),
     },
     bib: existsSync(bibPath) ? { path: bibPath, sha256: sha256(readBytesBounded(bibPath, BIB_BYTES)) } : null,
     events: events.length,
@@ -379,7 +380,7 @@ export function list(dirArg: string, options: { status?: string; limit?: number 
   return {
     total: all.length,
     candidates: all.slice(0, limit).map(c => ({
-      id: c.id, title: c.title, authors: c.authors.slice(0, 5), ...(c.isbn ? { isbn: c.isbn } : {}), ...(Array.isArray(c.sq) ? { sq: c.sq.map(tag => tag.id) } : {}), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
+      id: c.id, title: c.title, authors: c.authors.slice(0, 5), citationLabel: citationLabel(c), ...(corporateAuthor(c) ? { corporateAuthor: corporateAuthor(c) } : {}), ...(c.isbn ? { isbn: c.isbn } : {}), ...(Array.isArray(c.sq) ? { sq: c.sq.map(tag => tag.id) } : {}), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
       ...(c.reason ? { reason: c.reason } : {}), ...(c.citekey ? { citekey: c.citekey } : {}), ...(c.duplicates?.length ? { duplicates: c.duplicates } : {}),
       verified: isVerified(c), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match, ...(c.verify.via === undefined ? {} : { via: c.verify.via }), ...(c.verify.reason === undefined ? {} : { reason: c.verify.reason }) } } : {}),
       ...(c.abstract ? { abstract: c.abstract.slice(0, 600) } : {}),
@@ -422,14 +423,16 @@ export async function screen(dirArg: string, values: string[], decision: "includ
   });
 }
 
-export async function card(dirArg: string, id: string, raw: unknown, ctx: Ctx) {
+export async function card(dirArg: string, id: string, raw: unknown, ctx: Ctx, reason?: string) {
   const { dir, study } = openStudy(dirArg), value = validateCard(raw);
+  const why = reason === undefined ? undefined : boundedText(reason, "--reason", 500);
   return withLock(dir, () => {
     const c = find(loadCandidates(dir), id);
     if (c.status !== "included") throw new Error(`${id}: cards are recorded for included candidates only`);
     const approval = requireGate(dir, study, "scope", binder(dir));
     const path = cardPath(dir, id), text = JSON.stringify({ id, ...value }, null, 2) + "\n";
-    commit(dir, [[path, text, CARD_BYTES]], [...approval, { actor: ctx.actor, type: "lit.card", data: { id, sha256: sha256(text) } }]);
+    const { files, previousSha256 } = cardWriteFiles(dir, id, text, why);
+    commit(dir, files, [...approval, { actor: ctx.actor, type: "lit.card", data: { id, sha256: sha256(text), ...(previousSha256 ? { previousSha256, reason: why } : {}) } }]);
     return { id, path };
   });
 }

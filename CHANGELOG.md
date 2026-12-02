@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add card reading depth and follow-ups, bounded overwrite history with reasons, local Markdown/CSV exports and structured corporate authors (#226). N-1 (0.7.0) refuses the new card fields as unknown when parsing those cards. It reads unchanged old cards and the additive candidate fields, but does not render corporate citation labels or provide local report or overwrite-history options.
+
 - Tag included candidates by scope subquestion with `lit screen --sq`, report counts with `lit flow --by sq`, and list missing verification and cards in the screen gate precheck (#223). N-1 (0.7.0) reads the existing candidate and ledger formats and ignores additive tag fields. It lacks tag management, grouped flow and precheck output. Screen approval rules are unchanged.
 
 - Add bounded HTTP 429 backoff, source skip reports, and scope source defaults (#224). `lit queries` reports source-level return and skip counts. N-1 (0.7.0) rejects the optional `defaultSources` and `subquestionSources` scope keys and ignores additive state, attempts and warning fields on existing v1 search ledger rows. Older scopes still default to all sources.

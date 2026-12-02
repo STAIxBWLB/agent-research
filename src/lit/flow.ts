@@ -1,7 +1,6 @@
-import { existsSync } from "node:fs";
 import { candidatesPath, includedHash, isVerified, loadCandidates, type Candidate } from "./candidates.ts";
-import { cardPath } from "./cards.ts";
-import { readScope, scopeSubquestions } from "../scope.ts";
+import { countCards } from "./cards.ts";
+import { readScope, scopeSubquestions, taggedSubquestions } from "../scope.ts";
 import { gateState, openStudy, readLedger, type LedgerEvent } from "../study.ts";
 
 /** Fields available as {{n:lit.flow.<field>}}; excluded.<code> is added per declared code plus "uncoded". */
@@ -36,7 +35,7 @@ export function flowFrom(dir: string, events: LedgerEvent[], candidates: Candida
     screened: included.length + excluded.length, excluded: excluded.length, excludedByCode,
     exclusionCodes: codes, unscreened: candidates.length - included.length - excluded.length,
     included: included.length, verified: included.filter(isVerified).length,
-    cards: included.filter(c => existsSync(cardPath(dir, c.id))).length,
+    cards: countCards(dir, included.map(c => c.id)),
   };
 }
 export type Flow = ReturnType<typeof flowFrom>;
@@ -57,8 +56,7 @@ export function litFlowBySq(dirArg: string) {
   const buckets = new Map(questions.map(question => [question.id, [] as Candidate[]]));
   const untagged: Candidate[] = [];
   for (const candidate of included) {
-    const active = questions.filter(question => Array.isArray(candidate.sq) &&
-      candidate.sq.some(tag => tag?.id === question.id && tag.sha256 === question.sha256));
+    const active = taggedSubquestions(questions, candidate.sq);
     for (const question of active) buckets.get(question.id)!.push(candidate);
     if (!active.length) untagged.push(candidate);
   }

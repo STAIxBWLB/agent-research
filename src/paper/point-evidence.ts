@@ -3,7 +3,7 @@ import { isVerified, type Candidate } from "../lit/candidates.ts";
 import { ATTEMPT_BYTES, validateAttemptRecord, type Attempt } from "../exp/attempts.ts";
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
-import { openStudy, plain, readTextBounded } from "../study.ts";
+import { openStudy, physicalDirectory, plain, readTextBounded } from "../study.ts";
 
 interface EvidenceArtifact { sha256: string; bytes: number; retained?: { attemptId: string; stage: string; sha256: string } }
 export interface PointEvidenceResolution { resolved: boolean; reason?: string; code?: "run-limit"; artifacts?: EvidenceArtifact[] }
@@ -12,21 +12,18 @@ export function pointEvidenceAdvice(resolution: PointEvidenceResolution): string
   return resolution.code === "run-limit" ? "more than 4096 run directories; archive the study before checking point evidence" : "restore the referenced card or attempt record, or revise the point evidence";
 }
 class PointEvidenceBound extends Error {}
-function physicalDirectory(file: string): boolean {
-  try { const stat = lstatSync(file); if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("unsafe attempt directory"); return true; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
-}
+const unsafeAttemptDirectory = () => new Error("unsafe attempt directory");
 /** Read only the addressed payload; unrelated attempts never enter point planning or checking. */
 function existingAttempt(dir: string, wanted: string): Attempt | undefined {
   const {study} = openStudy(dir), runs = join(dir, "runs");
-  if (study.mode !== "experiment" || !physicalDirectory(runs)) return undefined;
+  if (study.mode !== "experiment" || !physicalDirectory(runs, unsafeAttemptDirectory)) return undefined;
   const directory = opendirSync(runs); let count = 0, found: Attempt | undefined;
   try {
     for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
       if (++count > 4096) throw new PointEvidenceBound("point evidence: more than 4096 run directories; archive the study before checking point evidence");
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(entry.name)) throw new Error("unsafe run name");
       const run = join(runs, entry.name), attempts = join(run, "attempts");
-      if (!physicalDirectory(run) || !physicalDirectory(attempts)) continue;
+      if (!physicalDirectory(run, unsafeAttemptDirectory) || !physicalDirectory(attempts, unsafeAttemptDirectory)) continue;
       const file = join(attempts, `${wanted}.json`);
       let raw: string;
       try {

@@ -78,6 +78,10 @@ export function scopeSubquestions(scope: Scope | undefined): { id: string; text:
   return (scope?.subquestions ?? []).map((text, index) => ({ id: `SQ${index + 1}`, text, sha256: sha256(text) }));
 }
 
+export function taggedSubquestions(questions: ReturnType<typeof scopeSubquestions>, tags: readonly { id: string; sha256: string }[] | undefined) {
+  return questions.filter(question => Array.isArray(tags) && tags.some(tag => tag?.id === question.id && tag.sha256 === question.sha256));
+}
+
 export function scopePath(dir: string): string { return join(dir, "scope.json"); }
 const SCOPE_BYTES = 65_536;
 export function scopeHash(dir: string): string | undefined {

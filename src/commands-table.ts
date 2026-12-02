@@ -80,8 +80,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "lit flow", summary: "Show the literature screening flow", example: "study", usage: "lit flow <dir> [--by sq] [--markdown] [--json]", mutates: false, options: { "--by": "value", "--markdown": "flag", ...json } },
   { name: "lit list", summary: "List literature candidates", example: "study", usage: "lit list <dir> [--status new|included|excluded] [--limit 1..500] [--json]", mutates: false, options: { "--status": "value", "--limit": "value", ...json } },
   { name: "lit screen", summary: "Include or exclude literature candidates", example: "study doi:10.0000/example --include", usage: "lit screen <dir> <id>... --include|--exclude [--sq IDS] [--code CODE] [--reason TEXT] [--json]", mutates: true, options: { "--include": "flag", "--exclude": "flag", "--sq": "value", "--code": "value", "--reason": "value", ...json } },
-  { name: "lit card", summary: "Record an extraction card for a candidate", example: "study doi:10.0000/example --file card.json", usage: "lit card <dir> <id> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
-  { name: "lit card export", summary: "Preview or confirm exporting extraction cards", example: "study doi:10.0000/example --vault research", usage: "lit card export <dir> <id>... --vault ID [--model-family NAME] [--confirm FINGERPRINT] [--json]", mutates: "network", options: { "--vault": "value", "--model-family": "value", "--confirm": "value", ...json } },
+  { name: "lit card", summary: "Record an extraction card for a candidate", example: "study doi:10.0000/example --file card.json", usage: "lit card <dir> <id> --file PATH|- [--reason TEXT] [--json]", mutates: true, options: { "--file": "value", "--reason": "value", ...json } },
+  { name: "lit card export", summary: "Preview or confirm exporting extraction cards", example: "study doi:10.0000/example --vault research", usage: "lit card export <dir> [ <id>... --vault ID [--model-family NAME] [--confirm FINGERPRINT] | --format md|csv [--by sq] ] [--json]", mutates: "network", options: { "--vault": "value", "--model-family": "value", "--confirm": "value", "--format": "value", "--by": "value", ...json } },
   { name: "lit card import", summary: "Import prior extraction cards as planning aids", example: "study doi:10.0000/example --vault research", usage: "lit card import <dir> <id>... --vault ID [--json]", mutates: "network", options: { "--vault": "value", ...json } },
   { name: "lit export-refs", summary: "Preview or confirm exporting reference notes", example: "study --vault research", usage: "lit export-refs <dir> [<id>...] --vault ID [--with-cards] [--confirm FINGERPRINT] [--json]", mutates: "network", options: { "--vault": "value", "--with-cards": "flag", "--confirm": "value", ...json } },
   { name: "lit card list", summary: "List extraction cards", example: "study", usage: "lit card list <dir> [--json]", mutates: false, options: json },
@@ -206,6 +206,7 @@ export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
 };
 
 export const FLAG_OVERRIDES: Readonly<Record<string, string>> = {
+  "lit card export --format": "Render a local Markdown or CSV report",
   "executor check --run": "Verify final-only input manifests",
   "setup --root": "Pin an absolute release directory",
   "lit search --limit": "Return 1 to 50 candidates",

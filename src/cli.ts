@@ -452,6 +452,19 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       break;
     }
     case "lit card export": case "lit card import": {
+      const format = str("--format"), by = str("--by");
+      if (format !== undefined) {
+        count(spec, positional, 1);
+        if ((format !== "md" && format !== "csv") || (by !== undefined && by !== "sq"))
+          throw new UsageError("lit card export: use --format md or csv, optionally with --by sq");
+        if (str("--vault") !== undefined || str("--confirm") !== undefined || str("--model-family") !== undefined)
+          throw new UsageError("lit card export: choose a local --format report or --vault export");
+        const report = ops.cardReport(positional[0]!, format, by);
+        if (!flags["--json"]) return { text: report.text.trimEnd(), code: 0 };
+        result = report;
+        break;
+      }
+      if (by !== undefined) throw new UsageError("lit card export: --by requires --format md or csv");
       if (positional.length < 2) throw new UsageError(`usage: ares ${spec.usage}`);
       const vault = str("--vault");
       if (vault === undefined) throw new UsageError(`${spec.name}: --vault is required; pass the registered vault id (vmem vaults list)`);
@@ -474,7 +487,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 2);
       const file = str("--file");
       if (file === undefined) throw new UsageError("lit card: --file is required");
-      result = await ops.card(positional[0]!, positional[1]!, await readInput(file, io), ctx);
+      result = await ops.card(positional[0]!, positional[1]!, await readInput(file, io), ctx, str("--reason"));
       break;
     }
     case "lit verify": if (!positional.length) throw new UsageError(`usage: ares ${spec.usage}`); result = await ops.verify(positional[0]!, positional.slice(1), ctx); break;
