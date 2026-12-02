@@ -1,6 +1,6 @@
 import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
-import { boundedText, onlyKeys, plain, readTextBounded, sha256 } from "../study.ts";
+import { boundedText, onlyKeys, physicalDirectory, plain, readTextBounded, sha256 } from "../study.ts";
 
 /** A bounded verbatim quote recorded by the extractor; its hash proves only that this card holds these bytes, never support. */
 export interface CardPassage { id: string; locator?: string; quote: string; sha256: string }
@@ -73,6 +73,15 @@ export function validateProvenance(raw: unknown, what: string): CardProvenance {
 export function readCard(dir: string, id: string): StoredCard | undefined {
   const path = cardPath(dir, id), where = join("literature", "cards");
   const notRegular = () => new Error(`card ${id}: ${where} holds a link or special file; a card must be a regular physical file, so remove the link and restore the card from the ledger's lit.card hash or record the card again`);
+  for (const component of ["literature", where]) {
+    let present: boolean;
+    try {
+      present = physicalDirectory(join(dir, component), () => new Error("unsafe card directory"));
+    } catch {
+      throw new Error(`card ${id}: ${component} must be a readable physical directory and cannot be a link or special file; restore physical directories and record the card again with ares lit card`);
+    }
+    if (!present) return undefined;
+  }
   let stat: Stats;
   try { stat = lstatSync(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw new Error(`card ${id}: unreadable card path; restore ${where} from the ledger's lit.card hash or record the card again`); }
