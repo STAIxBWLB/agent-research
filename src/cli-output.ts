@@ -181,6 +181,14 @@ function checkReport(report: Report, command: string, value: Row, context: Outpu
     counts[value.ok === false ? "failed" : "ok"] = 1;
     report.section(value.ok === false ? "Failures" : "Passed").bullet(value.ok === false ? "fail" : "ok", value.ok === false ? "Check failed" : "No findings");
   }
+  const evidence = array(value.evidenceGradeMix).map(record);
+  if (command === "paper check" && evidence.length) {
+    report.section("Survey evidence").table(["Section", "Direct interview", "Indirect statement", "Literature", "Practitioner experience"], evidence.map(row => {
+      const grades = record(row.counts);
+      return [array(row.section).map(text).join(" / ") || "Before headings", text(grades["direct-interview"]),
+        text(grades["indirect-statement"]), text(grades.literature), text(grades["practitioner-experience"])];
+    }));
+  }
   report.summary(counts);
 }
 
@@ -195,7 +203,7 @@ const COMPLETED: Readonly<Record<string, string>> = {
   "lit document add": "Recorded the document declaration", "lit add": "Recorded the candidate", "lit search": "Recorded the literature search", "lit screen": "Recorded the screening decision",
   "lit verify": "Checked the selected identifiers", "lit card": "Saved the extraction card", "lit bib": "Built the verified bibliography",
   "plan set": "Saved the study plan", "watch set": "Saved the watch configuration", "paper build": "Built the checked manuscript", "renderer set": "Saved the renderer for this machine", "paper render record": "Recorded the render",
-  "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
+  "evidence add": "Registered the survey evidence", "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
   "attempt run": "Recorded the attempt", "attempt cancel": "Cancelled the attempt", "attempt reconcile": "Reconciled the attempts",
   "console add": "Registered the study", "console remove": "Removed the study registration",
   archive: "Published the selected notes", "retention prune": "Pruned the retained references", "lit card export": "Exported the selected cards", "lit export-refs": "Exported the selected references",
@@ -204,7 +212,7 @@ const COMPLETED: Readonly<Record<string, string>> = {
 const NEXT: Readonly<Record<string, string[]>> = {
   init: ["status"], scope: ["gate", "list"], protocol: ["executor", "check"], "protocol set": ["executor", "check"],
   "executor set": ["executor", "check"], "lit document add": ["lit", "list"], "lit add": ["lit", "list"], "lit search": ["lit", "list"], "lit screen": ["lit", "list"], "lit verify": ["lit", "list"],
-  "plan set": ["plan", "show"], "watch set": ["watch", "show"], "paper plan set": ["paper", "plan", "show"],
+  "plan set": ["plan", "show"], "watch set": ["watch", "show"], "evidence add": ["evidence", "list"], "paper plan set": ["paper", "plan", "show"],
   "paper build": ["review", "show"], "renderer set": ["renderer", "check"], "paper render record": ["paper", "render", "show"], "review add": ["review", "show"], selection: ["investigate", "show"], "idea categories": ["idea", "report"],
   "investigate close": ["investigate", "show"], "attempt reconcile": ["attempt", "list"], "gate approve": ["gate", "list"],
 };
@@ -432,7 +440,7 @@ const HELP_GROUPS = [
   ["Experiments", "protocol", "executor", "runners", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage"],
   ["Harness and experience", "harness", "experience"],
   ["Memory", "archive", "lesson", "lessons", "skill"],
-  ["Paper and review", "paper", "renderer", "review", "cite"],
+  ["Paper and review", "paper", "renderer", "review", "cite", "evidence"],
   ["Integration", "setup", "console", "manifest", "mcp"],
 ] as const;
 

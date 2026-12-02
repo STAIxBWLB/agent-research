@@ -13,6 +13,7 @@ import { FORMAT_VERSIONS } from "./manifest.ts";
 import { loadCandidates } from "./lit/candidates.ts";
 import { intentSummary } from "./lit/queries.ts";
 import { PAPER_EVIDENCE_BYTES, paperBuildPaths, paperEvidenceVersion } from "./paper/build.ts";
+import { loadSurveyEvidence, SURVEY_EVIDENCE_KEY } from "./paper/survey-evidence.ts";
 import { assertWritable, openStudy, plain, readLedger, readTextBounded, sha256, withLock, writeAtomic, type LedgerEvent } from "./study.ts";
 
 /** Reader bound for every bundle file; writeAtomic refuses anything larger. */
@@ -74,6 +75,11 @@ const isoAt = (value: unknown): string | null => typeof value === "string" && va
 function reduceEvent(event: LedgerEvent) {
   const actor = { kind: ACTOR_KINDS.has(event.actor?.kind as string) ? event.actor.kind : "other", ...(event.actor.id !== undefined ? { idSha256: sha256(event.actor.id) } : {}) };
   const at = isoAt(event.at), data = reduceData(plain(event.data) ? event.data : {}, (Object.hasOwn(LEDGER_KEYS, event.type) ? LEDGER_KEYS[event.type]! : []));
+  if (event.type === "survey.evidence.added") {
+    const { key, sha256: hash } = event.data;
+    if (typeof key === "string" && key.length <= 51 && SURVEY_EVIDENCE_KEY.test(key) && typeof hash === "string" && SHA256.test(hash))
+      Object.assign(data, { key, sha256: hash });
+  }
   if (event.type === "retention.pruned" && Array.isArray(event.data.refs) && event.data.refs.length > 0 && event.data.refs.length <= 500 && retentionDisposalIndex([event]).size === event.data.refs.length) data.refs = event.data.refs.map(ref => [...ref as string[]]);
   // Render receipt (#162): hashes plus renderer identity as closed tokens only, never the document bytes or free text.
   if (event.type === "paper.rendered" && plain(event.data.renderer)) data.renderer = reduceData(event.data.renderer, ["tool", "version", "environment"]);
@@ -247,6 +253,8 @@ function readBundle(dirArg: string, maxFileBytes: number) {
   if (rule && existsSync(join(dir, "runs", rule.run, "investigate.json"))) investigate[rule.run] = closedResult("investigate", () => readClosedInvestigation(dir));
   const reviewRows = reviews(events), protocol = study.mode === "experiment" ? readProtocol(dir) : undefined;
   const lines = (rows: unknown[]) => rows.map(r => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : "");
+  const paperEvidence = evidence(dir);
+  const surveyEvidence = experiment ? [] : loadSurveyEvidence(dir).map(({ key, sha256 }) => ({ key, sha256 }));
   const files: Record<string, string> = {
     "ledger.jsonl": lines(events.map(reduceEvent)),
     "attempts.jsonl": attemptLines.join(""),
@@ -256,7 +264,7 @@ function readBundle(dirArg: string, maxFileBytes: number) {
       final: experiment && existsSync(finalResultPath(dir)) ? closedResult("final", () => readClosedFinal(dir)) : null,
     }, null, 2) + "\n",
     "reviews.jsonl": lines(reviewRows.map(({ sections: _s, openSections: _o, ...row }) => row)),
-    "evidence.json": JSON.stringify(evidence(dir), null, 2) + "\n",
+    "evidence.json": JSON.stringify(surveyEvidence.length ? { ...(paperEvidence ?? { v: 1 }), surveyEvidence } : paperEvidence, null, 2) + "\n",
   };
   const manifest: BundleManifest = {
     bundle: 1, formats: { ...FORMAT_VERSIONS }, studyIdSha256: sha256(study.id), mode: study.mode,

@@ -52,6 +52,7 @@ import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/source
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, citationLabel, corporateAuthor, renderBib } from "./lit/bibtex.ts";
 import { DocumentFetchError } from "./lit/document-fetch.ts";
+import { addSurveyEvidence, isSurveyEvidenceKey, loadSurveyEvidence, requireSurveyEvidence } from "./paper/survey-evidence.ts";
 import { documentBinding, documentDecisions, documentDeclaration, referenceEligibility } from "./lit/documents.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
 export { cardReport } from "./lit/card-report.ts";
@@ -551,6 +552,8 @@ export async function bib(dirArg: string, ctx: Ctx) {
     const eligible = all.filter(c => c.status === "included" && verified(c));
     const twins = sameWork(all).map(g => g.filter(id => all.find(c => c.id === id)!.status === "included")).filter(g => g.length > 1);
     if (twins.length) throw new Error(`included candidates that are the same work: ${twins.map(g => g.join(" = ")).join("; ")}; exclude all but one of each`);
+    if (study.mode === "survey" && eligible.some(c => c.citekey && isSurveyEvidenceKey(c.citekey)))
+      throw new Error("bibliography key uses the reserved ev: survey evidence prefix; restore its original bibliography key and update its citations");
     const assigned = assignCitekeys(all, eligible);
     const { text, entries } = renderBib(all, verified), path = join(dir, "refs", "references.bib"), hash = sha256(text);
     commit(dir, [...(assigned ? [candidatesFile(dir, all)] : []), [path, text, BIB_BYTES]], [...approval, { actor: ctx.actor, type: "lit.bib", data: { entries, sha256: hash } }]);
@@ -560,9 +563,9 @@ export async function bib(dirArg: string, ctx: Ctx) {
 }
 
 function inspectCitations(dirArg: string, draft: string) {
-  const { dir } = openStudy(dirArg), path = resolve(draft);
+  const { dir, study } = openStudy(dirArg), path = resolve(draft);
   const source = readTextBounded(path, DRAFT_BYTES);
-  return { source, result: { draft: path, ...checkCitations(source, loadCandidates(dir), referenceEligibility(readLedger(dir))) } };
+  return { source, result: { draft: path, ...checkCitations(source, loadCandidates(dir), referenceEligibility(readLedger(dir)), study.mode === "survey" ? new Set(loadSurveyEvidence(dir).map(row => row.key)) : undefined) } };
 }
 export function cite(dirArg: string, draft: string) { return inspectCitations(dirArg, draft).result; }
 export function citeHuman(dirArg: string, draft: string) {
@@ -801,6 +804,16 @@ export async function finalClose(dirArg: string, ctx: Pick<Ctx, "actor">) {
 export const posthocShow = (dir: string) => showPosthoc(dir);
 
 export const paperCheck = (dir: string, doc?: PaperDocument) => checkPaper(dir, doc);
+export async function surveyEvidenceAdd(dirArg: string, input: unknown, ctx: Pick<Ctx, "actor">) {
+  const { dir } = openStudy(dirArg);
+  return withLock(dir, () => addSurveyEvidence(dir, input, ctx.actor));
+}
+export function surveyEvidenceList(dirArg: string) {
+  const { dir } = openStudy(dirArg);
+  requireSurveyEvidence(dir);
+  return { records: loadSurveyEvidence(dir) };
+}
+
 export async function paperPlanSet(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor">) {
   const { dir } = openStudy(dirArg); return withLock(dir, () => setPaperPlan(dir, raw, ctx.actor));
 }
