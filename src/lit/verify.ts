@@ -1,5 +1,5 @@
 import { HttpError, type Http } from "../http.ts";
-import { normTitle, verifySubject, type Candidate, type Registry, type Verification } from "./candidates.ts";
+import { normDoi, normTitle, verifySubject, type Candidate, type Registry, type Verification } from "./candidates.ts";
 import { parseArxiv } from "./sources.ts";
 
 export const DOI = /^10\.\d{4,9}\/\S+$/;
@@ -25,13 +25,24 @@ export function titleSimilarity(a: string, b: string): number {
   return common / (x.size + y.size - common);
 }
 
-/** yes: title Jaccard >= 0.85 and both years present and within one; partial: the title is close but the year differs or cannot be compared. */
-export function matchRegistry(c: Pick<Candidate, "title" | "year">, r: Registry): Verification["match"] {
+function mainTitlePair(a: string, b: string): boolean {
+  const split = (title: string) => {
+    const value = title.normalize("NFKC"), colon = value.indexOf(":");
+    return colon >= 0 && normTitle(value.slice(colon + 1))
+      ? { main: normTitle(value.slice(0, colon)), subtitle: true } : { main: normTitle(value), subtitle: false };
+  };
+  const left = split(a), right = split(b);
+  return left.subtitle !== right.subtitle && left.main === right.main && left.main.includes(" ");
+}
+function compareRegistry(c: Pick<Candidate, "title" | "year">, r: Registry): Pick<Verification, "match" | "reason"> {
   const similarity = titleSimilarity(c.title, r.title);
-  const yearOk = c.year !== undefined && r.year !== undefined && Math.abs(c.year - r.year) <= 1;
-  if (similarity >= 0.85 && yearOk) return "yes";
-  if (similarity >= 0.5) return "partial";
-  return "no";
+  if (similarity < 0.85 && !mainTitlePair(c.title, r.title))
+    return { match: similarity >= 0.5 ? "partial" : "no", reason: "title-mismatch" };
+  if (c.year === undefined || r.year === undefined) return { match: "partial", reason: "year-missing" };
+  return Math.abs(c.year - r.year) <= 1 ? { match: "yes" } : { match: "partial", reason: "year-mismatch" };
+}
+export function matchRegistry(c: Pick<Candidate, "title" | "year">, r: Registry): Verification["match"] {
+  return compareRegistry(c, r).match;
 }
 
 export function parseCrossref(body: unknown): Registry {
@@ -56,18 +67,51 @@ export function parseDatacite(body: unknown): Registry {
   return { title, authors, ...(year !== undefined ? { year } : {}), ...(venue ? { venue } : {}), type: `datacite:${str(record(a.types).resourceTypeGeneral) ?? "other"}` };
 }
 
-const failure = (error: unknown) => (error instanceof HttpError ? error.message : error instanceof Error ? error.message.slice(0, 200) : "failed");
-const done = (c: Candidate, v: Omit<Verification, "syntax" | "checkedAt">, now: string): Verification => ({ syntax: "ok", checkedAt: now, ...v, ...(v.registry ? { match: matchRegistry(c, v.registry) } : {}) });
+const DOI_METADATA_HOSTS = ["doi.org", "api.crossref.org", "data.crossref.org", "api.datacite.org", "data.datacite.org", "www.medra.org"];
+const REGISTRY_HOST = { crossref: "api.crossref.org", "doi.org": "doi.org", datacite: "api.datacite.org", arxiv: "export.arxiv.org" };
+type RegistryVia = NonNullable<Verification["via"]>;
+const unknown = (via: RegistryVia, checkedAt: string, error: unknown, responseStatus?: number): Verification => {
+  const kind = error instanceof HttpError ? error.kind : "format";
+  const status = error instanceof HttpError ? error.status : responseStatus;
+  return { syntax: "ok", exists: "unknown", match: "unknown", via, checkedAt,
+    reason: kind === "format" ? "invalid-metadata" : "registry-error",
+    error: `${REGISTRY_HOST[via]}: ${kind}${status === undefined ? "" : ` ${status}`}` };
+};
+const found = (c: Candidate, via: RegistryVia, registry: Registry, checkedAt: string): Verification =>
+  ({ syntax: "ok", exists: "yes", via, registry, checkedAt, ...compareRegistry(c, registry) });
+
+function parseDoiMetadata(body: unknown, doi: string): Registry {
+  const item = record(body);
+  if (normDoi(str(item.DOI)) !== normDoi(doi)) throw new Error("DOI metadata identity mismatch");
+  // CSL uses the same title, author and issued fields as Crossref. Creation date is not an issued year for this response.
+  return parseCrossref({ message: { ...item, created: undefined } });
+}
 
 async function verifyDoi(http: Http, c: Candidate, now: string): Promise<Verification> {
-  const doi = encodeURIComponent(c.doi!).replace(/%2F/gi, "/");
+  const doi = encodeURIComponent(c.doi!).replace(/%2F/i, "/");
+  let via: RegistryVia = "crossref", unavailableFormat = false, responseStatus: number | undefined;
   try {
     const crossref = await http.json(`https://api.crossref.org/works/${doi}`);
-    if (crossref.body !== undefined) return done(c, { exists: "yes", match: "unknown", via: "crossref", registry: parseCrossref(crossref.body) }, now);
+    responseStatus = crossref.status;
+    if (crossref.body !== undefined) return found(c, via, parseCrossref(crossref.body), now);
+    via = "doi.org";
+    responseStatus = undefined;
+    try {
+      const resolver = await http.json(`https://doi.org/${doi}`, { accept: "application/vnd.citationstyles.csl+json" }, DOI_METADATA_HOSTS);
+      responseStatus = resolver.status;
+      if (resolver.body !== undefined) return found(c, via, parseDoiMetadata(resolver.body, c.doi!), now);
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 406) throw error;
+      unavailableFormat = true;
+    }
+    via = "datacite";
+    responseStatus = undefined;
     const datacite = await http.json(`https://api.datacite.org/dois/${doi}`);
-    if (datacite.body !== undefined) return done(c, { exists: "yes", match: "unknown", via: "datacite", registry: parseDatacite(datacite.body) }, now);
-    return { syntax: "ok", exists: "no", match: "unknown", checkedAt: now };
-  } catch (error) { return { syntax: "ok", exists: "unknown", match: "unknown", checkedAt: now, error: failure(error) }; }
+    responseStatus = datacite.status;
+    if (datacite.body !== undefined) return found(c, via, parseDatacite(datacite.body), now);
+    if (unavailableFormat) return unknown("doi.org", now, new HttpError("client", "doi.org", 406));
+    return { syntax: "ok", exists: "no", match: "unknown", via, checkedAt: now, reason: "not-found" };
+  } catch (error) { return unknown(via, now, error, responseStatus); }
 }
 
 /** One arXiv request per batch of up to 50 ids. A missing id is `no` only when arXiv answered with a valid feed. */
@@ -79,17 +123,16 @@ async function verifyArxiv(http: Http, batch: Candidate[], now: string, sleep: (
     try {
       const result = await http.text(`https://export.arxiv.org/api/query?id_list=${slice.map(c => encodeURIComponent(c.arxivId!)).join(",")}&max_results=${slice.length}`);
       const feed = result.body === undefined ? undefined : parseArxiv(result.body);
-      if (!feed || feed.total === undefined) throw new Error("arxiv: unexpected response");
-      if (feed.errors) throw new Error("arxiv: error response"); // a service error is never evidence that an id does not exist
-      if (!feed.complete || feed.entries.length !== feed.total) throw new Error("arxiv: incomplete response");
+      if (!feed || feed.total === undefined || feed.errors || !feed.complete || feed.entries.length !== feed.total)
+        throw new HttpError("format", REGISTRY_HOST.arxiv, result.status);
       for (const c of slice) {
         const entry = feed.entries.find(e => e.arxivId === c.arxivId);
         out.set(c.id, entry
-          ? done(c, { exists: "yes", match: "unknown", via: "arxiv", registry: { title: entry.title, authors: entry.authors, ...(entry.year !== undefined ? { year: entry.year } : {}), type: "arxiv" } }, now)
-          : { syntax: "ok", exists: "no", match: "unknown", via: "arxiv", checkedAt: now });
+          ? found(c, "arxiv", { title: entry.title, authors: entry.authors, ...(entry.year !== undefined ? { year: entry.year } : {}), type: "arxiv" }, now)
+          : { syntax: "ok", exists: "no", match: "unknown", via: "arxiv", checkedAt: now, reason: "not-found" });
       }
     } catch (error) {
-      for (const c of slice) out.set(c.id, { syntax: "ok", exists: "unknown", match: "unknown", checkedAt: now, error: failure(error) });
+      for (const c of slice) out.set(c.id, unknown("arxiv", now, error));
     }
   }
   return out;
@@ -100,7 +143,7 @@ export async function verifyCandidates(http: Http, list: Candidate[], options: {
   const out = new Map<string, Verification>(), arxiv: Candidate[] = [];
   for (const c of list) {
     const s = syntax(c);
-    if (s !== "ok") { out.set(c.id, { syntax: s, exists: "unknown", match: "unknown", checkedAt: now }); continue; }
+    if (s !== "ok") { out.set(c.id, { syntax: s, exists: "unknown", match: "unknown", checkedAt: now, reason: s === "none" ? "no-identifier" : "invalid-identifier" }); continue; }
     if (c.doi) out.set(c.id, await verifyDoi(http, c, now));
     else arxiv.push(c);
   }

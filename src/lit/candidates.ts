@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { plain, readJsonFile, sha256, writeAtomic, type Actor, type FileWrite } from "../study.ts";
 
 export interface Registry { title: string; authors: string[]; year?: number; venue?: string; type?: string }
+export type VerificationReason = "no-identifier" | "invalid-identifier" | "not-found" | "registry-error" | "invalid-metadata" | "title-mismatch" | "year-missing" | "year-mismatch";
 export interface Verification {
   syntax: "ok" | "none" | "bad"; exists: "yes" | "no" | "unknown"; match: "yes" | "partial" | "no" | "unknown";
-  via?: "crossref" | "datacite" | "arxiv"; checkedAt: string; error?: string; registry?: Registry;
+  via?: "crossref" | "doi.org" | "datacite" | "arxiv"; reason?: VerificationReason; checkedAt: string; error?: string; registry?: Registry;
   /** Hash of the identifiers, title and year that were checked; see verifySubject. */
   subject?: string;
 }

@@ -327,7 +327,7 @@ export function list(dirArg: string, options: { status?: string; limit?: number 
     candidates: all.slice(0, limit).map(c => ({
       id: c.id, title: c.title, authors: c.authors.slice(0, 5), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
       ...(c.reason ? { reason: c.reason } : {}), ...(c.citekey ? { citekey: c.citekey } : {}), ...(c.duplicates?.length ? { duplicates: c.duplicates } : {}),
-      verified: isVerified(c), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match } } : {}),
+      verified: isVerified(c), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match, ...(c.verify.via === undefined ? {} : { via: c.verify.via }), ...(c.verify.reason === undefined ? {} : { reason: c.verify.reason }) } } : {}),
       ...(c.abstract ? { abstract: c.abstract.slice(0, 600) } : {}),
     })),
   };

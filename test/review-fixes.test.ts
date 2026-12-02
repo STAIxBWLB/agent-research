@@ -93,7 +93,7 @@ describe("PR #3 review fixes, round 3", () => {
     const fake = fakeHttp([["https://export.arxiv.org/", ok(errorFeed)]]);
     const c = { id: "arxiv:2502.04321", arxivId: "2502.04321", title: "x", year: 2025, authors: [], sources: ["t"], addedAt: "", status: "included" as const };
     const result = await verifyCandidates(fake.http, [c], { sleep: async () => {} });
-    expect(result.get(c.id)).toMatchObject({ exists: "unknown", error: "arxiv: error response" });
+    expect(result.get(c.id)).toMatchObject({ exists: "unknown", reason: "invalid-metadata", error: "export.arxiv.org: format 200" });
   });
   test("an arXiv error entry in a search is a failed source", async () => {
     const { searchSource } = await import("../src/lit/sources.ts");
@@ -112,7 +112,7 @@ describe("PR #3 review fixes, round 4", () => {
     const c = { id: "arxiv:2503.00007", arxivId: "2503.00007", title: "x", year: 2025, authors: [], sources: ["t"], addedAt: "", status: "included" as const };
     for (const body of [truncated, short]) {
       const result = await verifyCandidates(fakeHttp([["https://export.arxiv.org/", ok(body)]]).http, [c], { sleep: async () => {} });
-      expect(result.get(c.id)).toMatchObject({ exists: "unknown", error: "arxiv: incomplete response" });
+      expect(result.get(c.id)).toMatchObject({ exists: "unknown", reason: "invalid-metadata", error: "export.arxiv.org: format 200" });
     }
   });
   test("a record linking two unscreened candidates folds them into one", () => {

@@ -719,8 +719,9 @@ With `executor set --require-attestation`, missing or refused receipts make atte
 
 ## What the checks mean
 
-- **verified**: the DOI exists at Crossref or DataCite, or the arXiv id exists at arXiv, and the registry's title and year match the candidate. It never means a paper supports a claim.
+- **verified**: the identifier exists and its registry title and year match the candidate. DOI lookups consult Crossref, then doi.org for CSL JSON metadata, then DataCite. The fallback advances after 404 or an unsupported DOI resolver format (406). Title matching normalizes case, punctuation and whitespace. If exactly one title has a colon-delimited subtitle, identical normalized main titles of at least two tokens can match. Both years must be present and at most one year apart. It never means a paper supports a claim.
 - **unknown**: the registry could not be reached or answered incompletely (network failure, rate limit, server error, error or truncated feed). Run `ares lit verify` again; unknown is never treated as missing.
+- `lit list --json` includes `verify.via` for the registry consulted and `verify.reason` for new unverified results. Existing verification records may omit the reason.
 - When a record shows that two candidates are the same work, an unscreened one is folded in; otherwise both are flagged `duplicates`, and `ares lit bib` refuses while both are included.
 - Only included and verified papers enter `references.bib`. Citekeys never change once assigned.
 
