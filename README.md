@@ -73,7 +73,7 @@ For a DOI- and arXiv-less document, run `ares lit document add <dir> --file docu
 
 Use a direct public HTTPS PDF or HTML URL. The lookup accepts up to 2 MiB in 20 seconds and stores the hash and check details. Run `lit verify` with the ID to recheck it. A failed fetch or differing bytes suspend eligibility and preserve the original pin. Use a stable URL for a replacement version. Metadata edits require a fresh explicit approval. Document verification establishes no claim support and does not satisfy passage verification.
 
-Card reads require physical `literature/` and `literature/cards/` directories and regular card files. Paper check reports cited cards behind linked directories as unreadable. Literature flow and status count only physical card files.
+Candidates and watch configuration require a physical `literature/` directory and regular files. Commands refuse linked directories or files with instructions to restore them. Card reads also require a physical `literature/cards/` directory. With a physical `literature/`, paper check reports cited cards behind a linked `cards/` directory as unreadable, and flow and status count only physical card files.
 
 Cards can record `evidenceLevel` (`full-text`, `abstract` or `secondary`) and up to 20 `followUps`. Overwriting a card requires `--reason TEXT`; the eight latest prior versions, hashes and reasons stay under `literature/card-history/`. Use `ares lit card export <dir> --format md|csv [--by sq]` for a local report. Report mode takes no vault options, and grouped reports give a row for each active subquestion or the untagged bucket. A leading organization appears as `corporateAuthor` in the citation label. BibTeX preserves mixed bylines in order and braces each organizational name.
 

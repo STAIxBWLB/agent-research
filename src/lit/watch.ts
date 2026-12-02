@@ -1,6 +1,6 @@
 import { HttpError } from "../http.ts";
 import { join } from "node:path";
-import { assertWritable, boundedText, commit, onlyKeys, openStudy, plain, readLedger, readBytesBounded, sha256, type Actor } from "../study.ts";
+import { assertWritable, boundedText, commit, onlyKeys, openStudy, plain, readLedger, LiteratureContainmentError, readLiteratureFile, sha256, type Actor } from "../study.ts";
 import { loadCandidates } from "./candidates.ts";
 import { SOURCES, type SourceName } from "./sources.ts";
 
@@ -51,10 +51,15 @@ export function validateWatch(raw: unknown): WatchConfig {
 }
 export const watchPath = (dir: string) => join(dir, "literature", "watch.json");
 function stored(dir: string): WatchSnapshot | undefined {
-  const file = watchPath(dir);
   let bytes: Buffer, text: string;
-  try { bytes = readBytesBounded(file, WATCH_BYTES); text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  try {
+    const input = readLiteratureFile(dir, "watch.json", WATCH_BYTES);
+    if (input === undefined) return undefined;
+    bytes = input;
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  }
   catch (error) {
+    if (error instanceof LiteratureContainmentError) throw error;
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new WatchStoredError("watch: literature/watch.json is unreadable, non-regular or over 65536 bytes; rerun ares watch set <dir> --file PATH with valid input, or restore literature/watch.json as a bounded regular file");
   }
