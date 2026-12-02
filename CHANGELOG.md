@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a survey evidence registry with reserved `ev:` citations, declared grades per paper section and key/hash-only study exports (#225). N-1 (0.7.0) reads the study and v1 ledger envelope and ignores the additive registry and event. It has no evidence commands or tools and cannot resolve or route the new citation keys. No-registry bundles retain their previous shape.
+
 - Add document-grade verification for direct public HTTPS PDF and HTML references (#221). Explicit approval binds declared metadata to the original SHA-256 pin. Only included documents with current approval and matching bytes enter BibTeX and pass citation checks. The DOI/arXiv count is unchanged. N-1 (0.7.0) can read the additive candidate and v1 ledger records. It has no document intake command or tool, cannot decide document gates, and treats these references as unverified.
 
 - Add card reading depth and follow-ups, bounded overwrite history with reasons, local Markdown/CSV exports and structured corporate authors (#226). N-1 (0.7.0) refuses the new card fields as unknown when parsing those cards. It reads unchanged old cards and the additive candidate fields, but does not render corporate citation labels or provide local report or overwrite-history options.

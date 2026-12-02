@@ -35,7 +35,7 @@ export function paperPlanFindings(manuscript: string, headingHidden: Uint8Array,
     }
     if (scope && !scope.cites.has(citation.key)) hits.push({
       code: "out-of-scope-citation", severity: "blocking", section, sectionId: scope.id, start: citation.start, end: citation.end,
-      message: `citation @${citation.key.slice(0, 80)} is outside section ${scope.id}'s declared scope; route the verified reference explicitly with paper plan set or revise this citation`,
+      message: `citation @${citation.key.slice(0, 80)} is outside section ${scope.id}'s declared scope; route the reference or registered evidence explicitly with paper plan set or revise this citation`,
     });
   }
   const seen = new Set<string>();

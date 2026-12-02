@@ -4,6 +4,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { commit, openStudy, plain, readBytesBounded, readLedger, sha256, type Actor } from "../study.ts";
 import { isVerified, loadCandidates, type Candidate } from "../lit/candidates.ts";
+import { isSurveyEvidenceKey, loadSurveyEvidence } from "./survey-evidence.ts";
 import { referenceEligibility } from "../lit/documents.ts";
 
 export const PAPER_DEPENDENCY_KINDS = ["dataset", "metric", "baseline", "model", "method", "software"] as const;
@@ -90,13 +91,17 @@ function points(raw: unknown, scope: ReadonlySet<string>, ids: Set<string>, reso
     return { id: point.id, claim: point.claim, requires, ...(evidence === undefined ? {} : { evidence }), ...(passages.length ? { evidencePassages: passages } : {}) };
   });
 }
-function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean, eligible = isVerified): { keys: string[]; seen: Set<string> } {
+function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean, eligible = isVerified, surveyEvidence?: ReadonlySet<string>): { keys: string[]; seen: Set<string> } {
   if (!Array.isArray(raw) || raw.length > PAPER_PLAN_CITES) invalid(`${label} must be an array of at most 300 citation keys`);
   const seen = new Set<string>();
   const keys = raw.map((key): string => {
     if (typeof key !== "string" || !key.length) invalid("each citation key must be a nonempty exact bibliography key");
     if (seen.has(key)) invalid(unique); seen.add(key);
     if (!verify) return key;
+    if (surveyEvidence && isSurveyEvidenceKey(key)) {
+      if (!surveyEvidence.has(key)) invalid("scope contains an unknown survey evidence key; register it with ares evidence add or correct the key");
+      return key;
+    }
     const matches = byKey.get(key);
     if (!matches?.length) invalid("scope contains an unknown or unassigned citation key");
     if (matches.length !== 1) invalid("scope contains an ambiguous citation key; restore unique bibliography keys");
@@ -135,7 +140,7 @@ function dependencies(raw: unknown, byKey: Map<string, Candidate[]>, verifiedKey
     return { ...base, waiver: dependency.waiver };
   });
 }
-export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolveEvidence?: PaperPointEvidenceResolver, deferDependencyCitations = false, eligible = isVerified, allowStaleDocuments = false): PaperPlan {
+export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolveEvidence?: PaperPointEvidenceResolver, deferDependencyCitations = false, eligible = isVerified, allowStaleDocuments = false, surveyEvidence?: ReadonlySet<string>): PaperPlan {
   const value = object(raw, ["v", "sections", "dependencies", "figures"], "plan");
   if (value.v !== undefined && value.v !== 1 && value.v !== 2 && value.v !== 3 && value.v !== 4) invalid("unsupported plan version; use a compatible version-1 to version-4 plan reader, keeping unsupported plan bytes unchanged");
   if (!Array.isArray(value.sections) || value.sections.length > PAPER_PLAN_SECTIONS) invalid("sections must be an array of at most 64 sections");
@@ -144,14 +149,14 @@ export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolve
   if ((value.v === 1 || value.v === 2) && value.figures !== undefined) invalid("figures require paper plan v: 3");
   const figures = value.figures === undefined ? undefined : validateFigures(value.figures, pointReference);
   const pointIds = new Set<string>(), resolutions = new Map<string, PointEvidenceResolution>();
-  const byKey = candidateKeys(candidates), ids = new Set<string>(), headings = new Set<string>(), verifiedKeys = new Set<string>();
+  const byKey = candidateKeys(surveyEvidence ? candidates.filter(c => !c.citekey || !isSurveyEvidenceKey(c.citekey)) : candidates), ids = new Set<string>(), headings = new Set<string>(), verifiedKeys = new Set<string>();
   const sections = value.sections.map((rawSection): PaperSection => {
     const section = object(rawSection, ["id", "heading", "cites", "points"], "section");
     if (typeof section.id !== "string" || (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(section.id) || section.id.length > 64)) invalid("section id must be a lowercase alphanumeric hyphenated slug of 1..64 characters");
     if (ids.has(section.id)) invalid("section ids must be unique"); ids.add(section.id);
     if (typeof section.heading !== "string" || !section.heading.length || section.heading.trim() !== section.heading || section.heading.includes("\0")) invalid("section heading must be nonempty exact text without outer whitespace or NUL");
     if (headings.has(section.heading)) invalid("section headings must be unique exact text"); headings.add(section.heading);
-    const { keys: cites, seen } = citationKeys(section.cites, "section cites", "citation keys must be unique within each section", byKey, verifiedKeys, true, candidate => (allowStaleDocuments && !!candidate.document) || eligible(candidate));
+    const { keys: cites, seen } = citationKeys(section.cites, "section cites", "citation keys must be unique within each section", byKey, verifiedKeys, true, candidate => (allowStaleDocuments && !!candidate.document) || eligible(candidate), surveyEvidence);
     const pointList = points(section.points, seen, pointIds, resolveEvidence, resolutions);
     return { id: section.id, heading: section.heading, cites, ...(pointList.length ? { points: pointList } : {}) };
   });
@@ -188,6 +193,9 @@ function address(dirArg: string): { dir: string; file: string; present: boolean 
 function currentCandidates(dir: string): Candidate[] {
   try { return loadCandidates(dir); } catch { return invalid("current reference records are unreadable or malformed"); }
 }
+function surveyKeys(dir: string): ReadonlySet<string> | undefined {
+  return openStudy(dir).study.mode === "survey" ? new Set(loadSurveyEvidence(dir).map(row => row.key)) : undefined;
+}
 function snapshot(dir: string, candidates: Candidate[] | undefined, strictEvidence: boolean): PaperPlanSnapshot | undefined {
   // An absent optional plan must not impose new restrictions on a legacy manuscript location.
   if (!metadata(join(resolve(dir), "paper", "plan.json"))) return undefined;
@@ -200,7 +208,7 @@ function snapshot(dir: string, candidates: Candidate[] | undefined, strictEviden
   catch { invalid("paper/plan.json is not valid UTF-8 JSON"); }
   if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3 && raw.v !== 4)) invalid("stored plan must carry supported v: 1, v: 2, v: 3 or v: 4; use paper plan set to version an unversioned input, or a compatible ares reader while keeping unsupported version bytes unchanged");
   const resolver: PaperPointEvidenceResolver = strictEvidence ? ref => resolvePointEvidence(target.dir, ref) : () => ({ resolved: true });
-  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true, referenceEligibility(readLedger(target.dir)), !strictEvidence);
+  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true, referenceEligibility(readLedger(target.dir)), !strictEvidence, surveyKeys(target.dir));
   if (plan.v !== raw.v) invalid("stored plan version does not match its declared content; use paper plan set to normalize the known plan format");
   return { plan, sha256: sha256(bytes) };
 }
@@ -218,7 +226,7 @@ export function paperDependencyCoverage(plan: PaperPlan): PaperDependencyCoverag
 }
 /** Caller owns the study lock. All validation precedes the command's one file+event commit. */
 export function setPaperPlan(dirArg: string, raw: unknown, actor: Actor): PaperPlan {
-  const { dir } = openStudy(dirArg), plan = validatePaperPlan(raw, currentCandidates(dir), ref => resolvePointEvidence(dir, ref), false, referenceEligibility(readLedger(dir))), target = address(dir);
+  const { dir } = openStudy(dirArg), plan = validatePaperPlan(raw, currentCandidates(dir), ref => resolvePointEvidence(dir, ref), false, referenceEligibility(readLedger(dir)), false, surveyKeys(dir)), target = address(dir);
   if (target.present) {
     let previous: unknown;
     try { previous = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(readBytesBounded(target.file, PAPER_PLAN_BYTES, {noFollow: true}))); }

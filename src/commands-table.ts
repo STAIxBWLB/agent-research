@@ -98,6 +98,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "renderer set", summary: "Set the local renderer for this study", example: "study --command '[\"atex\",\"ares\",\"build\",\"{study}\",\"{out}\"]'", usage: "renderer set <dir> --command JSON [--timeout-s N] [--json]", mutates: true, options: { "--command": "value", "--timeout-s": "value", ...json } },
   { name: "renderer show", summary: "Show the local renderer for this study", example: "study", usage: "renderer show <dir> [--json]", mutates: false, options: json },
   { name: "renderer check", summary: "Check the renderer without running it", example: "study", usage: "renderer check <dir> [--json]", mutates: false, options: json },
+  { name: "evidence add", summary: "Register a survey evidence key and hash", example: "study --file evidence.json", usage: "evidence add <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
+  { name: "evidence list", summary: "List registered survey evidence", example: "study", usage: "evidence list <dir> [--json]", mutates: false, options: json },
   { name: "paper plan set", summary: "Set the paper plan", example: "study --file paper-plan.json", usage: "paper plan set <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
   { name: "paper plan show", summary: "Show the current paper plan", example: "study", usage: "paper plan show <dir> [--json]", mutates: false, options: json },
   { name: "paper check", summary: "Check paper claims and cited evidence", example: "study", usage: "paper check <dir> [--doc manuscript|slides] [--json]", mutates: false, options: { "--doc": "value", ...json } },

@@ -538,6 +538,14 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       if (!report.ok) code = 1;
       result = report; break;
     }
+    case "evidence add": {
+      count(spec, positional, 1);
+      const file = str("--file");
+      if (file === undefined) throw new UsageError("evidence add: input missing; pass --file PATH or --file - with a JSON record");
+      result = await ops.surveyEvidenceAdd(positional[0]!, await readInput(file, io), ctx);
+      break;
+    }
+    case "evidence list": count(spec, positional, 1); result = ops.surveyEvidenceList(positional[0]!); break;
     case "paper plan set": {
       count(spec, positional, 1); const file = str("--file");
       if (file === undefined) throw new UsageError("paper plan set: input missing; pass --file PATH or --file - with a bounded version-1 paper-plan JSON");
