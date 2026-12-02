@@ -3,8 +3,8 @@ import type { RawCandidate } from "./candidates.ts";
 
 export type SourceName = "openalex" | "s2" | "arxiv";
 export const SOURCES: readonly SourceName[] = ["openalex", "s2", "arxiv"];
-export interface SearchOptions { limit: number; yearFrom?: number; yearTo?: number }
-export interface SourceResult { source: SourceName; ok: boolean; records: RawCandidate[]; error?: string }
+export interface SearchOptions { limit: number; yearFrom?: number; yearTo?: number; retry?: { sleep(ms: number): Promise<void>; now(): number } }
+export interface SourceResult { source: SourceName; ok: boolean; records: RawCandidate[]; error?: string; attempts?: number; warning?: "rate-limit" | "source-failed" }
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v : undefined);
@@ -100,24 +100,52 @@ export function sourceUrl(source: SourceName, query: string, options: SearchOpti
   return `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(parts.join(" AND "))}&max_results=${options.limit}`;
 }
 
-/** Search one source. Failures are reported per source and never abort the others. */
+const SEARCH_HOST: Record<SourceName, string> = { openalex: "api.openalex.org", s2: "api.semanticscholar.org", arxiv: "export.arxiv.org" };
+function retryDelay(header: string | undefined, now: number, fallback: number): number {
+  const value = header?.trim() ?? "";
+  if (/^\d+$/.test(value)) return Math.max(fallback, Number(value) * 1000);
+  if (/^[A-Za-z]{3}, .* GMT$/.test(value)) {
+    const at = Date.parse(value);
+    if (Number.isFinite(at)) return Math.max(fallback, at - now);
+  }
+  return fallback;
+}
+
+/** Search one source. Ad hoc calls opt into bounded 429 retries; watch calls keep one attempt. */
 export async function searchSource(http: Http, source: SourceName, query: string, options: SearchOptions): Promise<SourceResult> {
   const url = sourceUrl(source, query, options, http.env);
-  try {
+  const retry = options.retry;
+  const request = async (): Promise<RawCandidate[]> => {
     if (source === "arxiv") {
       const result = await http.text(url);
       const feed = result.body === undefined ? undefined : parseArxiv(result.body);
-      if (feed?.errors) throw new Error("arxiv: query error");
-      if (feed && !feed.complete) throw new Error("arxiv: incomplete response");
-      return { source, ok: true, records: feed?.entries ?? [] };
+      if (feed?.errors) {
+        if (retry) throw new HttpError("format", SEARCH_HOST.arxiv, result.status);
+        throw new Error("arxiv: query error");
+      }
+      if (feed && !feed.complete) {
+        if (retry) throw new HttpError("format", SEARCH_HOST.arxiv, result.status);
+        throw new Error("arxiv: incomplete response");
+      }
+      return feed?.entries ?? [];
     }
     const key = http.env.S2_API_KEY?.trim();
     const result = await http.json(url, source === "s2" && key ? { "x-api-key": key } : {});
-    if (result.body === undefined) return { source, ok: true, records: [] };
-    return { source, ok: true, records: source === "openalex" ? parseOpenAlex(result.body) : parseS2(result.body) };
-  } catch (error) {
-    const message = error instanceof HttpError ? error.message : error instanceof Error ? error.message.slice(0, 200) : "failed";
-    return { source, ok: false, records: [], error: message };
+    if (result.body === undefined) return [];
+    return source === "openalex" ? parseOpenAlex(result.body) : parseS2(result.body);
+  };
+  for (let attempts = 1; ; attempts++) {
+    try { return { source, ok: true, records: await request(), ...(retry ? { attempts } : {}) }; }
+    catch (error) {
+      const rate = error instanceof HttpError && error.status === 429;
+      if (retry && rate && attempts <= 2) {
+        const delay = retryDelay(error.retryAfter, retry.now(), attempts * 1000);
+        if (delay <= 2500) { await retry.sleep(delay); continue; }
+      }
+      const message = error instanceof HttpError ? error.message
+        : retry ? `${SEARCH_HOST[source]}: format` : error instanceof Error ? error.message.slice(0, 200) : "failed";
+      return { source, ok: false, records: [], error: message, ...(retry ? { attempts, warning: rate ? "rate-limit" : "source-failed" } : {}) };
+    }
   }
 }
 

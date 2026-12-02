@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add bounded HTTP 429 backoff, source skip reports, and scope source defaults (#224). `lit queries` reports source-level return and skip counts. N-1 (0.7.0) rejects the optional `defaultSources` and `subquestionSources` scope keys and ignores additive state, attempts and warning fields on existing v1 search ledger rows. Older scopes still default to all sources.
+
 - Add exact DOI, arXiv and ISBN intake with `lit add` and MCP `ares_lit_add` (#222). Re-add merges by identifier, and ISBN aliases share a canonical ISBN-13. N-1 (0.7.0) reads the additive candidate field and the existing v1 ledger envelope, omits the new ISBN list field, and has no exact add command or tool.
 
 - Improve literature verification (#227) with a conservative subtitle match and DOI metadata fallback through Crossref, doi.org and DataCite. Year matching is unchanged and lookup failures remain unknown. `lit list --json` exposes the consulted registry and a reason code for new unverified results. N-1 (0.7.0) reads the existing candidate record and ignores the additive reason field, while its list output lacks the registry and reason projection.
