@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tag included candidates by scope subquestion with `lit screen --sq`, report counts with `lit flow --by sq`, and list missing verification and cards in the screen gate precheck (#223). N-1 (0.7.0) reads the existing candidate and ledger formats and ignores additive tag fields. It lacks tag management, grouped flow and precheck output. Screen approval rules are unchanged.
+
 - Add bounded HTTP 429 backoff, source skip reports, and scope source defaults (#224). `lit queries` reports source-level return and skip counts. N-1 (0.7.0) rejects the optional `defaultSources` and `subquestionSources` scope keys and ignores additive state, attempts and warning fields on existing v1 search ledger rows. Older scopes still default to all sources.
 
 - Add exact DOI, arXiv and ISBN intake with `lit add` and MCP `ares_lit_add` (#222). Re-add merges by identifier, and ISBN aliases share a canonical ISBN-13. N-1 (0.7.0) reads the additive candidate field and the existing v1 ledger envelope, omits the new ISBN list field, and has no exact add command or tool.

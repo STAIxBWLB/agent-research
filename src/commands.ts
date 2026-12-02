@@ -43,16 +43,16 @@ import { exportBundle } from "./study-export.ts";
 import { existsSync, readdirSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
-import { readScope, scopeHash, setScope } from "./scope.ts";
+import { readScope, scopeSubquestions, scopeHash, setScope } from "./scope.ts";
 import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, sha256, withLock, readPlanOwner, StudyLockBusyError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
 import { candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
-import { flowMarkdown, litFlow } from "./lit/flow.ts";
+import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
 import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, renderBib } from "./lit/bibtex.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
-import { cardPath, validateCard } from "./lit/cards.ts";
+import { cardPath, readCard, validateCard } from "./lit/cards.ts";
 import { createVaultClient, exportCards, exportDeadline, exportRefs, importCards, listCards, previewCardExport, previewRefExport } from "./memory/vault-cards.ts";
 import { designBinding, protocolHash, readDesign, readProtocol, setProtocol } from "./exp/protocol.ts";
 import { requireExperiment } from "./study.ts";
@@ -265,13 +265,24 @@ export async function scope(dirArg: string, raw: unknown, ctx: Ctx) {
   });
 }
 
+function screenPrecheck(dir: string) {
+  const included = loadCandidates(dir).filter(candidate => candidate.status === "included");
+  const unverified = included.filter(candidate => !isVerified(candidate)).map(candidate => candidate.id);
+  const missingCards = included.filter(candidate => {
+    try { return !readCard(dir, candidate.id); }
+    catch { return true; }
+  }).map(candidate => candidate.id);
+  return { unverified: unverified.slice(0, 100), missingCards: missingCards.slice(0, 100),
+    unverifiedCount: unverified.length, missingCardsCount: missingCards.length };
+}
+
 export function gateList(dirArg: string) {
   const { dir, study } = openStudy(dirArg), events = readLedger(dir);
   const harness = study.mode === "experiment" ? readHarnessRounds(dir, events) : [], bind = binder(dir, harness);
   const plan = foldPlan(events);
   const accepts = ACCEPT_ARTIFACTS.filter(artifact => resolveAutonomy(study.autonomy, `accept:${artifact}`) === "copilot").map(artifact => `accept:${artifact}` as GateName);
   const gates: GateName[] = [...accepts, ...(study.mode === "experiment" && bind("runners") ? ["runners" as const] : []), ...GATES.filter(g => (g !== "design" && g !== "final") || study.mode === "experiment"), ...(plan?.nodes.filter(n => n.kind === "gate").map(n => `plan:${n.id}` as GateName) ?? []), ...harness.map(round => `harness:${round.id}` as GateName)];
-  return gates.map(g => gateState(g, events, bind));
+  return gates.map(g => ({ ...gateState(g, events, bind), ...(g === "screen" ? { precheck: screenPrecheck(dir) } : {}) }));
 }
 
 export async function gateDecide(dirArg: string, gate: string, decision: "approve" | "reject", reason: string | undefined, ctx: Ctx, guard?: () => void) {
@@ -356,7 +367,10 @@ export async function litAdd(dirArg: string, options: { doi?: string; arxiv?: st
 export const queries = (dir: string) => litQueries(dir);
 export const flowMarkdownView = (dir: string) => ({ markdown: flowMarkdown(dir) });
 export const litFlowView = (dir: string) => litFlow(dir);
-export function flow(dir: string, format: "json" | "markdown" = "json") { return format === "markdown" ? flowMarkdownView(dir) : litFlow(dir); }
+export function flow(dir: string, format: "json" | "markdown" = "json", by?: "sq") {
+  if (by === "sq" && format === "markdown") throw new Error("lit flow: --by sq cannot be combined with --markdown; use --json or the human view");
+  return by === "sq" ? litFlowBySq(dir) : format === "markdown" ? flowMarkdownView(dir) : litFlow(dir);
+}
 export function list(dirArg: string, options: { status?: string; limit?: number }) {
   const { dir } = openStudy(dirArg), limit = options.limit ?? 50;
   if (options.status !== undefined && !["new", "included", "excluded"].includes(options.status)) throw new Error("--status: new, included or excluded");
@@ -365,7 +379,7 @@ export function list(dirArg: string, options: { status?: string; limit?: number 
   return {
     total: all.length,
     candidates: all.slice(0, limit).map(c => ({
-      id: c.id, title: c.title, authors: c.authors.slice(0, 5), ...(c.isbn ? { isbn: c.isbn } : {}), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
+      id: c.id, title: c.title, authors: c.authors.slice(0, 5), ...(c.isbn ? { isbn: c.isbn } : {}), ...(Array.isArray(c.sq) ? { sq: c.sq.map(tag => tag.id) } : {}), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
       ...(c.reason ? { reason: c.reason } : {}), ...(c.citekey ? { citekey: c.citekey } : {}), ...(c.duplicates?.length ? { duplicates: c.duplicates } : {}),
       verified: isVerified(c), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match, ...(c.verify.via === undefined ? {} : { via: c.verify.via }), ...(c.verify.reason === undefined ? {} : { reason: c.verify.reason }) } } : {}),
       ...(c.abstract ? { abstract: c.abstract.slice(0, 600) } : {}),
@@ -373,8 +387,11 @@ export function list(dirArg: string, options: { status?: string; limit?: number 
   };
 }
 
-export async function screen(dirArg: string, values: string[], decision: "include" | "exclude", reason: string | undefined, ctx: Ctx, guard?: () => void, code?: string) {
+export async function screen(dirArg: string, values: string[], decision: "include" | "exclude", reason: string | undefined, ctx: Ctx, guard?: () => void, code?: string, sq?: string[]) {
   const { dir, study } = openStudy(dirArg), wanted = ids(values), why = reason === undefined ? undefined : boundedText(reason, "--reason", 500);
+  if (sq !== undefined && decision !== "include") throw new Error("lit screen: --sq requires --include; omit tags when excluding");
+  if (sq !== undefined && (!Array.isArray(sq) || !sq.length || sq.length > 30 || new Set(sq).size !== sq.length || !sq.every(id => /^SQ[1-9][0-9]?$/.test(id))))
+    throw new Error("lit screen: invalid --sq list; pass distinct scope IDs such as SQ1,SQ2");
   if (code !== undefined && decision !== "exclude") throw new Error("lit screen: --code applies only with --exclude; drop --code or exclude instead");
   return withLock(dir, () => {
     guard?.();
@@ -382,6 +399,13 @@ export async function screen(dirArg: string, values: string[], decision: "includ
       const declared = readScope(dir)?.exclusionCodes ?? [];
       if (!declared.some(item => item.code === code)) throw new Error(`lit screen: unknown exclusion code ${JSON.stringify(code).slice(0, 40)}; declare it in scope.json exclusionCodes (${declared.length ? declared.map(item => item.code).join(", ") : "none declared"}) and rerun ares scope, or omit --code`);
     }
+    const questions = sq === undefined ? undefined : scopeSubquestions(readScope(dir));
+    const tags = sq?.map(id => {
+      const question = questions?.find(item => item.id === id);
+      if (!question) throw new Error(`lit screen: unknown subquestion ${id}; use an SQ ID from the current scope subquestions`);
+      return { id, sha256: question.sha256 };
+    });
+    let cleared = false;
     const all = loadCandidates(dir), at = new Date().toISOString(), status = decision === "include" ? "included" : "excluded";
     for (const id of wanted) find(all, id);
     const approval = requireGate(dir, study, "scope", binder(dir));
@@ -390,8 +414,10 @@ export async function screen(dirArg: string, values: string[], decision: "includ
       c.status = status; c.decidedBy = ctx.actor; c.decidedAt = at;
       if (why) c.reason = why; else delete c.reason;
       if (code !== undefined) c.exclusionCode = code; else delete c.exclusionCode;
+      if (tags) c.sq = tags;
+      else if (decision === "exclude" && c.sq !== undefined) { delete c.sq; cleared = true; }
     }
-    commit(dir, [candidatesFile(dir, all)], [...approval, { actor: ctx.actor, type: "lit.screen", data: { ids: wanted, decision, ...(why ? { reason: why } : {}), ...(code !== undefined ? { code } : {}) } }]);
+    commit(dir, [candidatesFile(dir, all)], [...approval, { actor: ctx.actor, type: "lit.screen", data: { ids: wanted, decision, ...(why ? { reason: why } : {}), ...(code !== undefined ? { code } : {}), ...(tags || cleared ? { sq: tags ?? [] } : {}) } }]);
     return { decision, ids: wanted, gate: gateState("screen", readLedger(dir), binder(dir)) };
   });
 }
