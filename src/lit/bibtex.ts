@@ -10,11 +10,23 @@ export function bibName(name: string): string {
   return parts.length < 2 ? parts[0] ?? "" : `${parts.at(-1)}, ${parts.slice(0, -1).join(" ")}`;
 }
 
+function authorByline(c: Candidate): { name: string; organization: boolean }[] {
+  const registry = c.verify?.registry;
+  const source = registry?.authors.length ? registry : c;
+  const leading = source.corporateAuthor?.trim();
+  const authors = source.authors.map((name, index) => ({
+    name, organization: source.authorOrganizations?.includes(index) === true || name === leading,
+  }));
+  if (leading && !authors.some(author => author.name === leading)) authors.unshift({ name: leading, organization: true });
+  return authors;
+}
 export function corporateAuthor(c: Candidate): string | undefined {
-  return c.corporateAuthor?.trim() || c.verify?.registry?.corporateAuthor?.trim() || undefined;
+  const first = authorByline(c)[0];
+  return first?.organization ? first.name : undefined;
 }
 export function citationLabel(c: Candidate): string {
-  const author = corporateAuthor(c) || (c.verify?.registry?.authors[0] ?? c.authors[0])?.split(",")[0]?.trim() || "Unknown author";
+  const first = authorByline(c)[0];
+  const author = (first?.organization ? first.name : first?.name.split(",")[0]?.trim()) || "Unknown author";
   const year = c.verify?.registry?.year ?? c.year;
   return year === undefined ? author : `${author}, ${year}`;
 }
@@ -52,10 +64,8 @@ export function bibEntry(c: Candidate): string {
   const meta = c.verify?.registry, type = meta?.type ?? "";
   const kind = type === "journal-article" ? "article" : type === "proceedings-article" ? "inproceedings" : "misc";
   const fields: [string, string][] = [];
-  const authors = meta?.authors.length ? meta.authors : c.authors;
-  const org = corporateAuthor(c);
-  if (org) fields.push(["author", `{${escapeBib(org)}}`]);
-  else if (authors.length) fields.push(["author", authors.map(a => escapeBib(bibName(a))).join(" and ")]);
+  const authors = authorByline(c);
+  if (authors.length) fields.push(["author", authors.map(author => author.organization ? `{${escapeBib(author.name)}}` : escapeBib(bibName(author.name))).join(" and ")]);
   fields.push(["title", `{${escapeBib(meta?.title ?? c.title)}}`]);
   const year = meta?.year ?? c.year;
   if (year !== undefined) fields.push(["year", String(year)]);

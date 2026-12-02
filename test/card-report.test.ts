@@ -10,8 +10,8 @@ import { fakeHttp, ok, tempDir } from "./helpers.ts";
 
 const id = "doi:10.1234/synthetic-organization";
 const org = "Synthetic Policy Organization";
-async function study() {
-  const dir = tempDir(), fake = fakeHttp([["https://api.crossref.org/", ok(JSON.stringify({ message: { title: ["Synthetic Title"], author: [{ name: org }], issued: { "date-parts": [[2025]] } } }))]]);
+async function study(authors: object[] = [{ name: org }]) {
+  const dir = tempDir(), fake = fakeHttp([["https://api.crossref.org/", ok(JSON.stringify({ message: { title: ["Synthetic Title"], author: authors, issued: { "date-parts": [[2025]] } } }))]]);
   const ctx = { actor: { kind: "person" as const }, http: fake.http };
   ops.init(dir, { question: "Synthetic report", autonomy: "auto" }, ctx);
   await ops.scope(dir, { question: "Synthetic report", subquestions: ["Synthetic one", "Synthetic two"] }, ctx);
@@ -65,4 +65,20 @@ test("structured corporate author appears in labels, grouped CSV and braced BibT
   saveCandidates(dir, candidates);
   const bibliography = await ops.bib(dir, ctx);
   expect(readTextBounded(bibliography.path, 16 * 1024 * 1024)).toContain(`author = {{${org}}}`);
+});
+
+test("mixed bylines preserve personal authors and brace organizations in place", async () => {
+  const { dir, ctx } = await study([{ family: "Smith", given: "Ann" }, { family: "Lee", given: "Bo" }, { name: org }]);
+  await ops.litAdd(dir, { doi: id.slice(4) }, ctx);
+  const added = loadCandidates(dir)[0]!;
+  expect(added.authors).toEqual(["Smith, Ann", "Lee, Bo", org]);
+  expect(added.authorOrganizations).toEqual([2]);
+  expect(added.corporateAuthor).toBeUndefined();
+  await ops.screen(dir, [id], "include", undefined, ctx);
+  await ops.card(dir, id, { summary: "Synthetic mixed byline." }, ctx);
+  await ops.verify(dir, [id], ctx);
+  expect(ops.list(dir, {}).candidates[0]?.citationLabel).toBe("Smith, 2025");
+  expect(ops.cardReport(dir, "csv").text).toContain('"Smith, 2025"');
+  const bib = await ops.bib(dir, ctx);
+  expect(readTextBounded(bib.path, 16 * 1024 * 1024)).toContain(`author = {Smith, Ann and Lee, Bo and {${org}}}`);
 });
