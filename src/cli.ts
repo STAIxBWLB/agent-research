@@ -411,6 +411,13 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 2);
       result = await ops.gateDecide(positional[0]!, positional[1]!, spec.name === "gate approve" ? "approve" : "reject", str("--reason"), ctx);
       break;
+    case "lit document add": {
+      count(spec, positional, 1);
+      const file = str("--file");
+      if (!file) throw new Error("document declaration required; pass --file <json|->");
+      result = await ops.litDocumentAdd(positional[0]!, await readInput(file, io), ctx);
+      break;
+    }
     case "lit add": {
       count(spec, positional, 1);
       const identifiers = Object.fromEntries(["doi", "arxiv", "isbn"].flatMap(kind => {

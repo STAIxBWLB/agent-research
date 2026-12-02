@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { plain, readJsonFile, sha256, writeAtomic, type Actor, type FileWrite } from "../study.ts";
+import type { DocumentRecord } from "./documents.ts";
 
 export interface Registry { title: string; authors: string[]; corporateAuthor?: string; authorOrganizations?: number[]; year?: number; venue?: string; type?: string }
 export type VerificationReason = "no-identifier" | "invalid-identifier" | "not-found" | "registry-error" | "invalid-metadata" | "title-mismatch" | "year-missing" | "year-mismatch";
@@ -14,7 +15,7 @@ export interface RawCandidate { title: string; authors: string[]; corporateAutho
 export interface Candidate extends Omit<RawCandidate, "source"> {
   id: string; sources: string[]; addedAt: string;
   status: "new" | "included" | "excluded"; reason?: string; decidedBy?: Actor; decidedAt?: string;
-  citekey?: string; verify?: Verification;
+  citekey?: string; verify?: Verification; document?: DocumentRecord;
   sq?: { id: string; sha256: string }[];
   /** Other candidates that a record linked to this one but could not be absorbed (screened or keyed). */
   duplicates?: string[];
@@ -128,7 +129,7 @@ export function mergeCandidates(list: Candidate[], incoming: RawCandidate[], lim
   for (const raw of incoming) {
     const clean = cleanRaw(raw);
     if (!clean) { dropped++; continue; }
-    const matches = list.filter(c => (clean.doi && c.doi === clean.doi) || (clean.arxivId && c.arxivId === clean.arxivId) || titleKey(c) === titleKey(clean));
+    const matches = list.filter(c => !c.document && ((clean.doi && c.doi === clean.doi) || (clean.arxivId && c.arxivId === clean.arxivId) || titleKey(c) === titleKey(clean)));
     const [primary, ...others] = matches;
     if (primary) {
       // A record that links several candidates folds the unscreened, unkeyed ones into the first; the rest are flagged.
@@ -190,7 +191,7 @@ export function verifySubject(c: Pick<Candidate, "doi" | "arxivId" | "title" | "
   return sha256(JSON.stringify([c.doi ?? null, c.arxivId ?? null, normTitle(c.title), c.year ?? null]));
 }
 export function isVerified(c: Candidate): boolean {
-  return c.verify?.syntax === "ok" && c.verify.exists === "yes" && c.verify.match === "yes" && c.verify.subject === verifySubject(c);
+  return !c.document && c.verify?.syntax === "ok" && c.verify.exists === "yes" && c.verify.match === "yes" && c.verify.subject === verifySubject(c);
 }
 /** The screen gate binds to the included set. */
 export function includedHash(list: Candidate[]): string | undefined {

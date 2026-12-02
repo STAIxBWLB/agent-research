@@ -7,7 +7,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 
 export type Mode = "survey" | "experiment";
-export type GateName = "scope" | "screen" | "design" | "final" | "review" | "runners" | `plan:${string}` | `accept:${AcceptArtifact}` | `harness:${string}`;
+export type GateName = "scope" | "screen" | "design" | "final" | "review" | "runners" | `plan:${string}` | `accept:${AcceptArtifact}` | `harness:${string}` | `document:${string}`;
+export const isDocumentGate = (gate: string): gate is `document:${string}` => /^document:[a-f0-9]{64}$/.test(gate);
 export const GATES: readonly GateName[] = ["scope", "screen", "design", "final", "review"];
 export const HARNESS_GATE_ID_BYTES = 64;
 export function isHarnessGate(value: unknown): value is `harness:${string}` {
@@ -296,9 +297,10 @@ export function gateState(gate: GateName, events: LedgerEvent[], binder: Binder)
 
 export function decideGate(dir: string, gate: GateName, decision: "approve" | "reject", actor: Actor, binder: Binder, reason?: string): GateState {
   if (gate.startsWith("harness:")) {if (!isHarnessGate(gate)) invalidHarnessGate(); requireExperiment(openStudy(dir).study);}
-  if (gate !== "runners" && !GATES.includes(gate) && !ACCEPT_ARTIFACTS.some(artifact => gate === `accept:${artifact}`) && !gate.startsWith("plan:") && !isHarnessGate(gate)) throw new Error(`unknown gate: ${gate}; run ares gate list to select a gate`);
+  if (gate !== "runners" && !GATES.includes(gate) && !ACCEPT_ARTIFACTS.some(artifact => gate === `accept:${artifact}`) && !gate.startsWith("plan:") && !isHarnessGate(gate) && !isDocumentGate(gate)) throw new Error(`unknown gate: ${gate}; run ares gate list to select a gate`);
   const before = gateState(gate, readLedger(dir), binder);
   if (before.state === "none" && gate.startsWith("accept:")) throw new Error(`gate ${gate}: no current copilot draft; inspect ares autonomy show, create the phase artifact, then use ares gate list and ares gate approve <dir> ${gate}`);
+  if (before.state === "none" && isDocumentGate(gate)) throw new Error("document gate has no current file pin; run ares lit verify with the document id and retry");
   if (before.state === "none" && isHarnessGate(gate)) throw new Error(`gate ${gate}: nothing to decide yet; run ares harness show / ares harness set to create the round, then run ares gate list`);
   if (before.state === "none") throw new Error(`gate ${gate}: nothing to decide yet${gate.startsWith("plan:") ? "; finish every upstream node with output references, then run ares gate list" : ""}`);
   if (decision === "reject" && !reason) throw new Error(`gate ${gate}: a rejection needs --reason`);
@@ -321,7 +323,7 @@ export function requireGate(dir: string, study: Study, gate: GateName, binder: B
   if (gate === "design" || gate === "final" || isHarnessGate(gate)) requireExperiment(study);
   const state = gateState(gate, readLedger(dir), binder);
   if (state.state === "approved") return [];
-  if (state.state === "pending" && !gate.startsWith("accept:") && resolveAutonomy(study.autonomy, gate, guardedPhase) === "auto") return [{ actor: { kind: "auto" }, type: "gate.approve", data: { gate, binding: state.current! } }];
+  if (state.state === "pending" && !gate.startsWith("accept:") && !isDocumentGate(gate) && resolveAutonomy(study.autonomy, gate, guardedPhase) === "auto") return [{ actor: { kind: "auto" }, type: "gate.approve", data: { gate, binding: state.current! } }];
   if (state.state === "none" && gate.startsWith("accept:")) throw new Error(`gate ${gate}: no current copilot draft; create the phase artifact, then run ares gate list and ares gate approve <dir> ${gate}`);
   if (state.state === "none" && gate === "final") throw new Error("gate final: complete reserved seeds and close investigate/required ablate inputs before final approval");
   if (state.state === "none" && gate.startsWith("plan:")) throw new Error(`gate ${gate}: upstream outputs are not complete; finish every upstream node and run ares gate list again`);

@@ -44,13 +44,15 @@ import { existsSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
 import { readScope, scopeSubquestions, scopeHash, setScope } from "./scope.ts";
-import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, sha256, withLock, readPlanOwner, StudyLockBusyError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
+import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, isDocumentGate, sha256, withLock, readPlanOwner, StudyLockBusyError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
 import { candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
 import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, citationLabel, corporateAuthor, renderBib } from "./lit/bibtex.ts";
+import { DocumentFetchError } from "./lit/document-fetch.ts";
+import { documentBinding, documentDeclaration, referenceEligibility } from "./lit/documents.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
 export { cardReport } from "./lit/card-report.ts";
 import { cardPath, cardWriteFiles, countCards, readCard, validateCard } from "./lit/cards.ts";
@@ -73,10 +75,15 @@ export function binder(dir: string, rounds?: readonly HarnessRound[]): Binder {
     harness ??= new Map(readHarnessRounds(dir).map(round => [round.id, harnessRoundBinding(round)]));
     return harness.get(id);
   };
-  return gate => isHarnessGate(gate) ? harnessHash(gate.slice(8)) : gate.startsWith("accept:") ? copilotBinding(dir, gate.slice(7) as AcceptArtifact) : gate === "review" ? reviewBinding(dir) : gate === "final" ? finalGateBinding(dir) : gate.startsWith("plan:") ? planGateBinding(readPlanState(dir, readLedger(dir)), gate) : gate === "scope" ? scopeHash(dir) : gate === "design" ? designBinding(dir) : gate === "runners" ? runnerBinding(dir) : includedHash(loadCandidates(dir));
+  let documents: Map<string, string | undefined> | undefined;
+  const documentHash = (id: string) => {
+    documents ??= new Map(loadCandidates(dir).filter(c => c.document).map(c => [c.id, documentBinding(c.document)]));
+    return documents.get(id);
+  };
+  return gate => isDocumentGate(gate) ? documentHash(gate) : isHarnessGate(gate) ? harnessHash(gate.slice(8)) : gate.startsWith("accept:") ? copilotBinding(dir, gate.slice(7) as AcceptArtifact) : gate === "review" ? reviewBinding(dir) : gate === "final" ? finalGateBinding(dir) : gate.startsWith("plan:") ? planGateBinding(readPlanState(dir, readLedger(dir)), gate) : gate === "scope" ? scopeHash(dir) : gate === "design" ? designBinding(dir) : gate === "runners" ? runnerBinding(dir) : includedHash(loadCandidates(dir));
 }
 function gateName(value: string): GateName {
-  if (value !== "runners" && !GATES.includes(value as GateName) && !ACCEPT_ARTIFACTS.some(artifact => value === `accept:${artifact}`) && !value.startsWith("plan:") && !isHarnessGate(value)) throw new Error("unknown gate: unsupported name; run ares gate list <dir> and choose a listed gate before approval or rejection");
+  if (value !== "runners" && !GATES.includes(value as GateName) && !ACCEPT_ARTIFACTS.some(artifact => value === `accept:${artifact}`) && !value.startsWith("plan:") && !isHarnessGate(value) && !isDocumentGate(value)) throw new Error("unknown gate: unsupported name; run ares gate list <dir> and choose a listed gate before approval or rejection");
   return value as GateName;
 }
 function ids(values: string[]): string[] {
@@ -237,6 +244,7 @@ export const attemptLogs = (dir: string, id: string, options: LogOptions, ctx: C
 
 export function status(dirArg: string) {
   const { dir, study } = openStudy(dirArg), events = readLedger(dir), list = loadCandidates(dir), bind = binder(dir);
+  const eligible = referenceEligibility(events);
   const bibPath = join(dir, "refs", "references.bib");
   const count = (s: Candidate["status"]) => list.filter(c => c.status === s).length;
   const included = list.filter(c => c.status === "included");
@@ -246,7 +254,8 @@ export function status(dirArg: string) {
     gates: GATES.filter(g => (g !== "design" && g !== "final") || study.mode === "experiment").map(g => gateState(g, events, bind)),
     literature: {
       candidates: list.length, new: count("new"), included: included.length, excluded: count("excluded"),
-      verified: included.filter(isVerified).length, unverified: included.filter(c => !isVerified(c)).length,
+      verified: included.filter(isVerified).length, unverified: included.filter(c => !eligible(c)).length,
+      ...(included.some(c => c.document) ? { documentVerified: included.filter(c => c.document && eligible(c)).length } : {}),
       cards: countCards(dir),
     },
     bib: existsSync(bibPath) ? { path: bibPath, sha256: sha256(readBytesBounded(bibPath, BIB_BYTES)) } : null,
@@ -268,7 +277,8 @@ export async function scope(dirArg: string, raw: unknown, ctx: Ctx) {
 
 function screenPrecheck(dir: string) {
   const included = loadCandidates(dir).filter(candidate => candidate.status === "included");
-  const unverified = included.filter(candidate => !isVerified(candidate)).map(candidate => candidate.id);
+  const eligible = referenceEligibility(readLedger(dir));
+  const unverified = included.filter(candidate => !eligible(candidate)).map(candidate => candidate.id);
   const missingCards = included.filter(candidate => {
     try { return !readCard(dir, candidate.id); }
     catch { return true; }
@@ -283,6 +293,7 @@ export function gateList(dirArg: string) {
   const plan = foldPlan(events);
   const accepts = ACCEPT_ARTIFACTS.filter(artifact => resolveAutonomy(study.autonomy, `accept:${artifact}`) === "copilot").map(artifact => `accept:${artifact}` as GateName);
   const gates: GateName[] = [...accepts, ...(study.mode === "experiment" && bind("runners") ? ["runners" as const] : []), ...GATES.filter(g => (g !== "design" && g !== "final") || study.mode === "experiment"), ...(plan?.nodes.filter(n => n.kind === "gate").map(n => `plan:${n.id}` as GateName) ?? []), ...harness.map(round => `harness:${round.id}` as GateName)];
+  for (const c of loadCandidates(dir)) if (c.document && isDocumentGate(c.id)) gates.push(c.id);
   return gates.map(g => ({ ...gateState(g, events, bind), ...(g === "screen" ? { precheck: screenPrecheck(dir) } : {}) }));
 }
 
@@ -365,6 +376,27 @@ export async function litAdd(dirArg: string, options: { doi?: string; arxiv?: st
   });
 }
 
+export async function litDocumentAdd(dirArg: string, input: unknown, ctx: Ctx) {
+  const declaration = documentDeclaration(input), id = `document:${sha256(declaration.url)}`;
+  const { dir, study } = openStudy(dirArg);
+  return withLock(dir, () => {
+    const approval = requireGate(dir, study, "scope", binder(dir));
+    const all = loadCandidates(dir), index = all.findIndex(c => c.id === id);
+    if (index < 0 && all.length >= readScope(dir)!.maxCandidates)
+      throw new Error("document intake exceeds the scope candidate limit; raise maxCandidates in ares scope");
+    const previous = all[index];
+    const candidate: Candidate = {
+      ...(previous ?? { id, sources: ["document"], status: "new", addedAt: new Date().toISOString() }),
+      title: declaration.title, year: declaration.year, url: declaration.url,
+      authors: [declaration.publisher], corporateAuthor: declaration.publisher,
+      document: { ...declaration, ...(previous?.document?.pin ? { pin: previous.document.pin } : {}), ...(previous?.document?.check ? { check: previous.document.check } : {}), ...(previous?.document?.accessedAt ? { accessedAt: previous.document.accessedAt } : {}) },
+    };
+    if (index < 0) all.push(candidate); else all[index] = candidate;
+    commit(dir, [candidatesFile(dir, all)], [...approval, { actor: ctx.actor, type: "lit.document.declared", data: { id, declarationSha256: sha256(JSON.stringify(declaration)) } }]);
+    return { id, added: index < 0 };
+  });
+}
+
 export const queries = (dir: string) => litQueries(dir);
 export const flowMarkdownView = (dir: string) => ({ markdown: flowMarkdown(dir) });
 export const litFlowView = (dir: string) => litFlow(dir);
@@ -377,12 +409,13 @@ export function list(dirArg: string, options: { status?: string; limit?: number 
   if (options.status !== undefined && !["new", "included", "excluded"].includes(options.status)) throw new Error("--status: new, included or excluded");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error("--limit: 1..500");
   const all = loadCandidates(dir).filter(c => !options.status || c.status === options.status);
+  const verified = referenceEligibility(readLedger(dir));
   return {
     total: all.length,
     candidates: all.slice(0, limit).map(c => ({
       id: c.id, title: c.title, authors: c.authors.slice(0, 5), citationLabel: citationLabel(c), ...(corporateAuthor(c) ? { corporateAuthor: corporateAuthor(c) } : {}), ...(c.isbn ? { isbn: c.isbn } : {}), ...(Array.isArray(c.sq) ? { sq: c.sq.map(tag => tag.id) } : {}), year: c.year, venue: c.venue, sources: c.sources, status: c.status,
       ...(c.reason ? { reason: c.reason } : {}), ...(c.citekey ? { citekey: c.citekey } : {}), ...(c.duplicates?.length ? { duplicates: c.duplicates } : {}),
-      verified: isVerified(c), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match, ...(c.verify.via === undefined ? {} : { via: c.verify.via }), ...(c.verify.reason === undefined ? {} : { reason: c.verify.reason }) } } : {}),
+      verified: isVerified(c), ...(c.document ? { document: c.document, verificationGrade: verified(c) ? "document" : null } : {}), ...(c.verify ? { verify: { syntax: c.verify.syntax, exists: c.verify.exists, match: c.verify.match, ...(c.verify.via === undefined ? {} : { via: c.verify.via }), ...(c.verify.reason === undefined ? {} : { reason: c.verify.reason }) } } : {}),
       ...(c.abstract ? { abstract: c.abstract.slice(0, 600) } : {}),
     })),
   };
@@ -467,15 +500,38 @@ export async function verify(dirArg: string, values: string[], ctx: Ctx) {
   const { dir, study } = openStudy(dirArg), wanted = values.length ? ids(values) : undefined;
   return withLock(dir, async () => {
     const all = loadCandidates(dir);
-    const open = (c: Candidate) => !c.verify || c.verify.subject !== verifySubject(c) || (c.verify.syntax === "ok" && c.verify.exists === "unknown");
+    const open = (c: Candidate) => c.document ? !c.document.check || c.document.check.state === "unknown" : !c.verify || c.verify.subject !== verifySubject(c) || (c.verify.syntax === "ok" && c.verify.exists === "unknown");
     const pending = wanted ? wanted.map(id => find(all, id)) : all.filter(c => c.status === "included" && !isVerified(c) && open(c));
     const approval = requireGate(dir, study, "scope", binder(dir));
+    // Bound document lookup time while the study lock is held.
+    let documentLookups = 0;
     const batch = pending.slice(0, MAX_IDS);
-    const results = await verifyCandidates(ctx.http, batch, ctx.sleep ? { sleep: ctx.sleep } : {});
+    const overflow = batch.findIndex(c => c.document && ++documentLookups > 5);
+    if (overflow >= 0) batch.splice(overflow);
+    const results = await verifyCandidates(ctx.http, batch.filter(c => !c.document), ctx.sleep ? { sleep: ctx.sleep } : {});
     for (const c of batch) { const v = results.get(c.id); if (v) c.verify = v; }
-    const tally = { checked: batch.length, verified: batch.filter(isVerified).length, notFound: batch.filter(c => c.verify?.exists === "no").length,
+    for (const c of batch) {
+      const d = c.document;
+      if (!d) continue;
+      const host = new URL(d.url).host;
+      try {
+        if (!ctx.http.document) throw new Error("document transport unavailable");
+        const { bytes, mediaType } = await ctx.http.document(d.url);
+        const hash = sha256(bytes);
+        d.pin ??= { sha256: hash, mediaType };
+        const at = new Date().toISOString();
+        const matching = d.pin.sha256 === hash && d.pin.mediaType === mediaType;
+        if (matching) d.accessedAt = at;
+        d.check = { at, state: matching ? "current" : "changed" };
+      } catch (error) {
+        const safe = error instanceof DocumentFetchError ? error.message : `${host}: document lookup failed`;
+        d.check = { at: new Date().toISOString(), state: "unknown", error: safe };
+      }
+    }
+    const documents = batch.filter(c => c.document).map(c => ({ id: c.id, ...c.document!.check, sha256: c.document!.pin?.sha256 }));
+    const tally = { ...(documents.length ? { documents } : {}), checked: batch.length, verified: batch.filter(isVerified).length, notFound: batch.filter(c => c.verify?.exists === "no").length,
       unknown: batch.filter(c => c.verify?.exists === "unknown").length, mismatched: batch.filter(c => c.verify?.exists === "yes" && c.verify.match !== "yes").length,
-      noIdentifier: batch.filter(c => c.verify?.syntax !== "ok").length, remaining: pending.length - batch.length,
+      noIdentifier: batch.filter(c => !c.document && c.verify?.syntax !== "ok").length, remaining: pending.length - batch.length,
       final: wanted ? 0 : all.filter(c => c.status === "included" && !isVerified(c) && !open(c)).length };
     commit(dir, [candidatesFile(dir, all)], [...approval, { actor: ctx.actor, type: "lit.verify", data: tally }]);
     return { ...tally, results: batch.map(c => ({ id: c.id, ...c.verify })) };
@@ -486,13 +542,14 @@ export async function bib(dirArg: string, ctx: Ctx) {
   const { dir, study } = openStudy(dirArg);
   return withLock(dir, () => {
     const approval = requireGate(dir, study, "screen", binder(dir));
-    const all = loadCandidates(dir), eligible = all.filter(c => c.status === "included" && isVerified(c));
+    const all = loadCandidates(dir), verified = referenceEligibility(readLedger(dir));
+    const eligible = all.filter(c => c.status === "included" && verified(c));
     const twins = sameWork(all).map(g => g.filter(id => all.find(c => c.id === id)!.status === "included")).filter(g => g.length > 1);
     if (twins.length) throw new Error(`included candidates that are the same work: ${twins.map(g => g.join(" = ")).join("; ")}; exclude all but one of each`);
     const assigned = assignCitekeys(all, eligible);
-    const { text, entries } = renderBib(all), path = join(dir, "refs", "references.bib"), hash = sha256(text);
+    const { text, entries } = renderBib(all, verified), path = join(dir, "refs", "references.bib"), hash = sha256(text);
     commit(dir, [...(assigned ? [candidatesFile(dir, all)] : []), [path, text, BIB_BYTES]], [...approval, { actor: ctx.actor, type: "lit.bib", data: { entries, sha256: hash } }]);
-    const left = all.filter(c => c.status === "included" && !isVerified(c)).map(c => ({ id: c.id, verify: c.verify ? `${c.verify.syntax}/${c.verify.exists}/${c.verify.match}` : "not checked" }));
+    const left = all.filter(c => c.status === "included" && !verified(c)).map(c => ({ id: c.id, verify: c.verify ? `${c.verify.syntax}/${c.verify.exists}/${c.verify.match}` : "not checked" }));
     return { path, entries, sha256: hash, newKeys: assigned, notInBib: left };
   });
 }
@@ -500,7 +557,7 @@ export async function bib(dirArg: string, ctx: Ctx) {
 function inspectCitations(dirArg: string, draft: string) {
   const { dir } = openStudy(dirArg), path = resolve(draft);
   const source = readTextBounded(path, DRAFT_BYTES);
-  return { source, result: { draft: path, ...checkCitations(source, loadCandidates(dir)) } };
+  return { source, result: { draft: path, ...checkCitations(source, loadCandidates(dir), referenceEligibility(readLedger(dir))) } };
 }
 export function cite(dirArg: string, draft: string) { return inspectCitations(dirArg, draft).result; }
 export function citeHuman(dirArg: string, draft: string) {

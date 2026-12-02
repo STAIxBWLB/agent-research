@@ -1,5 +1,7 @@
 import { version } from "../package.json";
 
+import { fetchDocument, type DocumentFetch } from "./lit/document-fetch.ts";
+
 export type FetchLike = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal; redirect?: "manual" }) => Promise<Response>;
 export type HttpErrorKind = "network" | "rate" | "server" | "client" | "format";
 /** Errors name the host and status only: request URLs can carry API keys. */
@@ -11,6 +13,7 @@ export interface Http {
   json(url: string, headers?: Record<string, string>, redirectHosts?: readonly string[]): Promise<HttpResult<unknown>>;
   text(url: string, headers?: Record<string, string>): Promise<HttpResult<string>>;
   env: NodeJS.ProcessEnv;
+  document?: DocumentFetch;
 }
 const TIMEOUT_MS = 20_000, MAX_BYTES = 5 * 1024 * 1024;
 const EMAIL = /^[^\s@<>()]{1,64}@[^\s@<>()]{1,190}$/;
@@ -108,6 +111,7 @@ export function createHttp(env: NodeJS.ProcessEnv = process.env, fetchImpl: Fetc
   return {
     env,
     text: get,
+    ...(fetchImpl === fetch ? { document: fetchDocument } : {}),
     async json(url, headers, redirectHosts) {
       const result = await get(url, headers, redirectHosts);
       if (result.body === undefined) return { status: result.status, body: undefined };
