@@ -5,7 +5,7 @@ import { hostname } from "node:os";
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync, appendFileSync, lstatSync, realpathSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 export type Mode = "survey" | "experiment";
 export type GateName = "scope" | "screen" | "design" | "final" | "review" | "runners" | `plan:${string}` | `accept:${AcceptArtifact}` | `harness:${string}` | `document:${string}`;
@@ -112,6 +112,45 @@ export function readJsonFile(path: string, maxBytes: number): unknown {
   const text = readTextBounded(path, maxBytes);
   try { return JSON.parse(text); } catch { throw new Error(`${path}: not valid JSON`); }
 }
+export class LiteratureContainmentError extends Error {}
+
+function physicalLiteraturePath(dir: string, segments: string[]): boolean {
+  let path = dir;
+  for (const component of segments.slice(0, -1)) {
+    path = join(path, component);
+    const unsafe = () => new LiteratureContainmentError(`${relative(dir, path)} must be a readable physical directory and cannot be a link or special file; restore physical directories and retry`);
+    try { if (!physicalDirectory(path, unsafe)) return false; }
+    catch { throw unsafe(); }
+  }
+  const file = join(path, segments.at(-1)!);
+  try {
+    if (lstatSync(file).isFile()) return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new LiteratureContainmentError(`${relative(dir, file)} is unreadable; restore a regular physical file and retry`);
+  }
+  throw literatureFileRefusal(relative(dir, file));
+}
+
+function literatureFileRefusal(file: string): LiteratureContainmentError {
+  return new LiteratureContainmentError(`${file} holds a link or special file; remove it and restore a regular physical file before retrying`);
+}
+
+export function readLiteratureFile(dir: string, name: "candidates.json" | "watch.json", maxBytes: number): Buffer | undefined {
+  const segments = ["literature", name];
+  if (!physicalLiteraturePath(dir, segments)) return undefined;
+  try { return readBytesBounded(join(dir, ...segments), maxBytes, { noFollow: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") throw literatureFileRefusal(segments.join("/"));
+    throw error;
+  }
+}
+
+function checkLiteratureWrite(dir: string, path: string): void {
+  const segments = relative(dir, path).split(sep);
+  if (segments[0] === "literature" && segments.length > 1) physicalLiteraturePath(dir, segments);
+}
+
 /** Refuse a write that the matching bounded read could not load back. */
 export function assertWritable(text: string | Uint8Array, maxBytes: number, what: string): void {
   if (Buffer.byteLength(text) > maxBytes) throw new Error(`${what} would exceed ${maxBytes} bytes`);
@@ -237,7 +276,10 @@ export function prepareCommit(dir: string, files: FileWrite[], pending: PendingE
   lines.forEach((line, i) => { if (Buffer.byteLength(line) > EVENT_BYTES) throw new Error(`ledger event ${events[i]!.type} exceeds ${EVENT_BYTES} bytes`); });
   const ledger = join(dir, "ledger.jsonl"), size = existsSync(ledger) ? statSync(ledger).size : 0;
   if (size + Buffer.byteLength(lines.join("")) > LEDGER_BYTES) throw new Error(`ledger.jsonl would exceed ${LEDGER_BYTES} bytes; start a new study`);
-  for (const [path, text, max] of files) assertWritable(text, max, path);
+  for (const [path, text, max] of files) {
+    checkLiteratureWrite(dir, path);
+    assertWritable(text, max, path);
+  }
   return { events, lines };
 }
 /**

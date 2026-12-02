@@ -129,7 +129,7 @@ test("P2d: paper check reports an unreadable cited card instead of hiding it", a
   expect(report.reusedCards).toBeUndefined();
 });
 
-test.each(["literature", "literature/cards"])("paper check reports a linked %s card directory as unreadable", async component => {
+test.each(["literature", "literature/cards"])("a linked %s card directory keeps the card reader refusal", async component => {
   const { dir, ctx } = await study();
   await ops.gateDecide(dir, "screen", "approve", undefined, ctx);
   await ops.bib(dir, ctx);
@@ -145,7 +145,13 @@ test.each(["literature", "literature/cards"])("paper check reports a linked %s c
   renameSync(alias, physical);
   symlinkSync(physical, alias);
   const cause = `${component} must be a readable physical directory`;
-  expect(() => readCard(dir, DOI)).toThrow(cause);
+  expect(() => readCard(dir, DOI)).toThrow(`card ${DOI}: ${cause} and cannot be a link or special file; restore physical directories and record the card again with ares lit card`);
+  if (component === "literature") {
+    expect(() => litFlow(dir)).toThrow(cause);
+    expect(() => ops.status(dir)).toThrow(cause);
+    expect(() => checkPaper(dir)).toThrow(cause);
+    return;
+  }
   expect(litFlow(dir).cards).toBe(0);
   expect(ops.status(dir).literature.cards).toBe(0);
   const report = checkPaper(dir);

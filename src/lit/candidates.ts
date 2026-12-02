@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { plain, readJsonFile, sha256, writeAtomic, type Actor, type FileWrite } from "../study.ts";
+import { plain, readLiteratureFile, sha256, writeAtomic, type Actor, type FileWrite } from "../study.ts";
 import type { DocumentRecord } from "./documents.ts";
 
 export interface Registry { title: string; authors: string[]; corporateAuthor?: string; authorOrganizations?: number[]; year?: number; venue?: string; type?: string }
@@ -177,8 +176,12 @@ export function mergeExactCandidate(list: Candidate[], raw: RawCandidate, kind: 
 export function candidatesPath(dir: string): string { return join(dir, "literature", "candidates.json"); }
 export function loadCandidates(dir: string): Candidate[] {
   const path = candidatesPath(dir);
-  if (!existsSync(path)) return [];
-  const raw = readJsonFile(path, CANDIDATES_BYTES);
+  const bytes = readLiteratureFile(dir, "candidates.json", CANDIDATES_BYTES);
+  if (bytes === undefined) return [];
+  let text: string, raw: unknown;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { throw new Error(`${path}: not valid UTF-8`); }
+  try { raw = JSON.parse(text); } catch { throw new Error(`${path}: not valid JSON`); }
   if (!Array.isArray(raw) || !raw.every(c => plain(c) && typeof c.id === "string" && typeof c.title === "string" && Array.isArray(c.sources)))
     throw new Error("literature/candidates.json: malformed");
   return raw as Candidate[];
