@@ -225,7 +225,7 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
   for (const hit of hygieneFindings(manuscript, hiddenCode, masks.mask, citationText, settings)) {
     findings.push({ code: hit.code, severity: settings.blocking.includes(hit.code) ? "blocking" : "warning", section: hit.section, start: hit.start, end: hit.end, ...location(hit.start), message: hit.message });
   }
-  if (plan) for (const hit of paperPlanFindings(manuscript, masks.headingHidden, citationText, plan.plan, candidates, eligible)) findings.push({...hit, ...location(hit.start)});
+  if (plan) for (const hit of paperPlanFindings(manuscript, masks.headingHidden, citationText, plan.plan, candidates, eligible, keys)) findings.push({...hit, ...location(hit.start)});
   if (plan) for (const hit of paperPointFindings(dir, manuscript, masks.anchorHidden, masks.headingHidden, citationText, plan.plan)) findings.push({...hit, ...location(hit.start)});
   const claimPassages: ClaimPassageEvidence[] = [];
   if (plan) { const result = paperPassageFindings(dir, manuscript, masks.headingHidden, citationText, plan.plan, candidates); for (const hit of result.hits) findings.push({...hit, ...location(hit.start)}); claimPassages.push(...result.passages); }
