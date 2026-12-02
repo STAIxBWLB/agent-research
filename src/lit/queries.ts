@@ -1,5 +1,5 @@
 import { loadCandidates } from "./candidates.ts";
-import { openStudy, readLedger, type LedgerEvent } from "../study.ts";
+import { openStudy, plain, readLedger, type LedgerEvent } from "../study.ts";
 
 /** Query intents (#103). ares records them; it never generates or ranks queries. */
 export const QUERY_INTENTS = ["lexical", "semantic", "background"] as const;
@@ -39,7 +39,12 @@ function queryReport(events: LedgerEvent[], candidates: { firstQuery?: string; s
   }
   const rows = events.filter(e => e.type === "lit.search").map((e, index) => {
     const id = searchId(index + 1), y = yields.get(id) ?? { included: 0, excluded: 0, new: 0 };
-    const sources = Array.isArray(e.data.sources) ? (e.data.sources as { source?: unknown; ok?: unknown }[]).map(s => ({ source: typeof s.source === "string" ? s.source : "unknown", ok: s.ok === true })) : [];
+    const sources = Array.isArray(e.data.sources) ? e.data.sources.filter(plain).map(s => ({
+      source: typeof s.source === "string" ? s.source : "unknown", ok: s.ok === true,
+      state: s.ok === true ? "ran" as const : "skipped" as const,
+      attempts: count(s.attempts) || 1, returned: count(s.returned),
+      ...(s.warning === "rate-limit" || s.warning === "source-failed" ? { warning: s.warning } : {}),
+    })) : [];
     return { id, at: e.at, query: typeof e.data.query === "string" ? e.data.query : "", intent: intentOf(e), sources, added: count(e.data.added), merged: count(e.data.merged), ...y };
   });
   const byIntent = Object.fromEntries(LABELS.map(label => [label, { queries: 0, added: 0, merged: 0, included: 0, excluded: 0, new: 0 }])) as Record<IntentLabel, { queries: number; added: number; merged: number } & Yield>;
@@ -53,8 +58,16 @@ function queryReport(events: LedgerEvent[], candidates: { firstQuery?: string; s
 /** Read-only per-query yield: what each search first added and how that screened out. */
 export function litQueries(dirArg: string) {
   const { dir } = openStudy(dirArg), report = queryReport(readLedger(dir), loadCandidates(dir));
+  const totals = new Map<string, { queries: number; ran: number; skipped: number; returned: number }>();
+  for (const row of report.rows) for (const source of row.sources) {
+    const total = totals.get(source.source) ?? { queries: 0, ran: 0, skipped: 0, returned: 0 };
+    total.queries++;
+    total[source.state]++;
+    total.returned += source.returned;
+    totals.set(source.source, total);
+  }
   return {
-    queries: report.rows, byIntent: report.byIntent,
+    queries: report.rows, byIntent: report.byIntent, bySource: Object.fromEntries(totals),
     zeroIncluded: report.rows.filter(row => row.included === 0).map(row => ({ id: row.id, intent: row.intent, added: row.added })),
     // Candidates created before #103 (or by older ares) have no firstQuery and cannot be attributed to one search.
     unattributed: report.unattributed,

@@ -74,13 +74,15 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "attempt cancel", summary: "Cancel a running experiment attempt", example: "study attempt-id", usage: "attempt cancel <dir> <id> [--reason TEXT] [--json]", mutates: "network", options: { "--reason": "value", ...json } },
   { name: "attempt reconcile", summary: "Reconcile recorded attempts with the executor", example: "study", usage: "attempt reconcile <dir> [--json]", mutates: "network", options: json },
   { name: "attempt logs", summary: "Read collected attempt logs", example: "study attempt-id", usage: "attempt logs <dir> <id> [--stage candidate|evaluator] [--candidate-stage NAME] [--stream stdout|stderr] [--tail BYTES] [--json]", mutates: false, options: { "--stage": "value", "--candidate-stage": "value", "--stream": "value", "--tail": "value", ...json } },
+  { name: "lit document add", summary: "Declare a public PDF or HTML reference", example: "study --file document.json", usage: "lit document add <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
+  { name: "lit add", summary: "Add one candidate by exact identifier", example: "study --doi 10.1234/example", usage: "lit add <dir> [ --doi DOI | --arxiv ID | --isbn ISBN ] [--json]", mutates: "network", options: { "--doi": "value", "--arxiv": "value", "--isbn": "value", ...json } },
   { name: "lit search", summary: "Search literature sources for candidates", example: "study reproducibility", usage: "lit search <dir> <query> [--source openalex|s2|arxiv|all] [--limit 1..50] [--year-from YYYY] [--intent lexical|semantic|background] [--json]", mutates: "network", options: { "--source": "value", "--limit": "value", "--year-from": "value", "--intent": "value", ...json } },
   { name: "lit queries", summary: "List literature searches and their yield", example: "study", usage: "lit queries <dir> [--json]", mutates: false, options: json },
-  { name: "lit flow", summary: "Show the literature screening flow", example: "study", usage: "lit flow <dir> [--markdown] [--json]", mutates: false, options: { "--markdown": "flag", ...json } },
+  { name: "lit flow", summary: "Show the literature screening flow", example: "study", usage: "lit flow <dir> [--by sq] [--markdown] [--json]", mutates: false, options: { "--by": "value", "--markdown": "flag", ...json } },
   { name: "lit list", summary: "List literature candidates", example: "study", usage: "lit list <dir> [--status new|included|excluded] [--limit 1..500] [--json]", mutates: false, options: { "--status": "value", "--limit": "value", ...json } },
-  { name: "lit screen", summary: "Include or exclude literature candidates", example: "study doi:10.0000/example --include", usage: "lit screen <dir> <id>... --include|--exclude [--code CODE] [--reason TEXT] [--json]", mutates: true, options: { "--include": "flag", "--exclude": "flag", "--code": "value", "--reason": "value", ...json } },
-  { name: "lit card", summary: "Record an extraction card for a candidate", example: "study doi:10.0000/example --file card.json", usage: "lit card <dir> <id> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
-  { name: "lit card export", summary: "Preview or confirm exporting extraction cards", example: "study doi:10.0000/example --vault research", usage: "lit card export <dir> <id>... --vault ID [--model-family NAME] [--confirm FINGERPRINT] [--json]", mutates: "network", options: { "--vault": "value", "--model-family": "value", "--confirm": "value", ...json } },
+  { name: "lit screen", summary: "Include or exclude literature candidates", example: "study doi:10.0000/example --include", usage: "lit screen <dir> <id>... --include|--exclude [--sq IDS] [--code CODE] [--reason TEXT] [--json]", mutates: true, options: { "--include": "flag", "--exclude": "flag", "--sq": "value", "--code": "value", "--reason": "value", ...json } },
+  { name: "lit card", summary: "Record an extraction card for a candidate", example: "study doi:10.0000/example --file card.json", usage: "lit card <dir> <id> --file PATH|- [--reason TEXT] [--json]", mutates: true, options: { "--file": "value", "--reason": "value", ...json } },
+  { name: "lit card export", summary: "Preview or confirm exporting extraction cards", example: "study doi:10.0000/example --vault research", usage: "lit card export <dir> [ <id>... --vault ID [--model-family NAME] [--confirm FINGERPRINT] | --format md|csv [--by sq] ] [--json]", mutates: "network", options: { "--vault": "value", "--model-family": "value", "--confirm": "value", "--format": "value", "--by": "value", ...json } },
   { name: "lit card import", summary: "Import prior extraction cards as planning aids", example: "study doi:10.0000/example --vault research", usage: "lit card import <dir> <id>... --vault ID [--json]", mutates: "network", options: { "--vault": "value", ...json } },
   { name: "lit export-refs", summary: "Preview or confirm exporting reference notes", example: "study --vault research", usage: "lit export-refs <dir> [<id>...] --vault ID [--with-cards] [--confirm FINGERPRINT] [--json]", mutates: "network", options: { "--vault": "value", "--with-cards": "flag", "--confirm": "value", ...json } },
   { name: "lit card list", summary: "List extraction cards", example: "study", usage: "lit card list <dir> [--json]", mutates: false, options: json },
@@ -96,6 +98,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "renderer set", summary: "Set the local renderer for this study", example: "study --command '[\"atex\",\"ares\",\"build\",\"{study}\",\"{out}\"]'", usage: "renderer set <dir> --command JSON [--timeout-s N] [--json]", mutates: true, options: { "--command": "value", "--timeout-s": "value", ...json } },
   { name: "renderer show", summary: "Show the local renderer for this study", example: "study", usage: "renderer show <dir> [--json]", mutates: false, options: json },
   { name: "renderer check", summary: "Check the renderer without running it", example: "study", usage: "renderer check <dir> [--json]", mutates: false, options: json },
+  { name: "evidence add", summary: "Register a survey evidence key and hash", example: "study --file evidence.json", usage: "evidence add <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
+  { name: "evidence list", summary: "List registered survey evidence", example: "study", usage: "evidence list <dir> [--json]", mutates: false, options: json },
   { name: "paper plan set", summary: "Set the paper plan", example: "study --file paper-plan.json", usage: "paper plan set <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
   { name: "paper plan show", summary: "Show the current paper plan", example: "study", usage: "paper plan show <dir> [--json]", mutates: false, options: json },
   { name: "paper check", summary: "Check paper claims and cited evidence", example: "study", usage: "paper check <dir> [--doc manuscript|slides] [--json]", mutates: false, options: { "--doc": "value", ...json } },
@@ -120,9 +124,14 @@ export const GLOBAL_HELP_FLAGS = {
 } as const;
 
 export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  "--arxiv": "Resolve an exact arXiv identifier",
+  "--doi": "Resolve an exact DOI",
+  "--isbn": "Resolve an exact ISBN",
   "--apply": "Apply the integration changes",
   "--attempts": "Select attempt IDs as ID[,ID...]",
   "--autonomy": "Set the initial autonomy policy",
+  "--by": "Group by scope subquestion",
+  "--sq": "Tag included candidates with SQ1,SQ2",
   "--bundle": "Set the export directory",
   "--candidate-stage": "Select a named candidate pipeline stage",
   "--candidates": "Select candidate commits as SHA[,SHA...]",
@@ -202,6 +211,7 @@ export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
 };
 
 export const FLAG_OVERRIDES: Readonly<Record<string, string>> = {
+  "lit card export --format": "Render a local Markdown or CSV report",
   "executor check --run": "Verify final-only input manifests",
   "setup --root": "Pin an absolute release directory",
   "lit search --limit": "Return 1 to 50 candidates",

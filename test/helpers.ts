@@ -1,3 +1,4 @@
+import { DocumentFetchError, documentResponseType } from "../src/lit/document-fetch.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +29,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 export function tempDir(): string { const dir = mkdtempSync(join(tmpdir(), "ares-test-")); dirs.push(dir); return dir; }
 
-export type Route = { status: number; body?: string } | "network";
+export type Route = { status: number; body?: string; headers?: Record<string, string> } | "network";
 /** A fetch that answers by URL prefix and records every requested URL. Unrouted URLs fail the test loudly. */
 export function fakeHttp(routes: [string, Route][], env: NodeJS.ProcessEnv = {}, pacing?: HttpPacing) {
   // Each fixture owns virtual time; tests can explicitly share an injected limiter.
@@ -41,9 +42,19 @@ export function fakeHttp(routes: [string, Route][], env: NodeJS.ProcessEnv = {},
     if (!hit) throw new Error(`unrouted request: ${url}`);
     const route = hit[1];
     if (route === "network") throw new TypeError("connection refused");
-    return new Response(route.body ?? "", { status: route.status });
+    return new Response(route.body ?? "", { status: route.status, headers: route.headers });
   };
-  return { http: createHttp(env, fetchImpl, pacing), requested };
+  const http = createHttp(env, fetchImpl, pacing);
+  http.document = async url => {
+    const host = new URL(url).host;
+    let response: Response;
+    try { response = await fetchImpl(url, { headers: { "accept-encoding": "identity" }, redirect: "manual" }); }
+    catch { throw new DocumentFetchError(host, "network"); }
+    const mediaType = documentResponseType(response.headers.get("content-type") ?? undefined, response.headers.get("content-encoding") ?? undefined);
+    if (response.status !== 200 || !mediaType) throw new DocumentFetchError(host, "refused response", response.status);
+    return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType };
+  };
+  return { http, requested };
 }
 export const ok = (body: string): Route => ({ status: 200, body });
 export const status = (code: number): Route => ({ status: code, body: "" });

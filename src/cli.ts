@@ -421,6 +421,22 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 2);
       result = await ops.gateDecide(positional[0]!, positional[1]!, spec.name === "gate approve" ? "approve" : "reject", str("--reason"), ctx);
       break;
+    case "lit document add": {
+      count(spec, positional, 1);
+      const file = str("--file");
+      if (!file) throw new Error("document declaration required; pass --file <json|->");
+      result = await ops.litDocumentAdd(positional[0]!, await readInput(file, io), ctx);
+      break;
+    }
+    case "lit add": {
+      count(spec, positional, 1);
+      const identifiers = Object.fromEntries(["doi", "arxiv", "isbn"].flatMap(kind => {
+        const value = str(`--${kind}`);
+        return value === undefined ? [] : [[kind, value]];
+      }));
+      result = await ops.litAdd(positional[0]!, identifiers, ctx);
+      break;
+    }
     case "lit search": {
       count(spec, positional, 2);
       const limit = integer(flags["--limit"], "--limit"), yearFrom = integer(flags["--year-from"], "--year-from");
@@ -432,8 +448,13 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit queries": count(spec, positional, 1); result = ops.queries(positional[0]!); break;
     case "lit flow": {
       count(spec, positional, 1);
-      if (flags["--markdown"]) { if (flags["--json"]) throw new UsageError("lit flow: choose one of --markdown or --json"); return { text: ops.flowMarkdownView(positional[0]!).markdown.trimEnd(), code: 0 }; }
-      result = ops.flow(positional[0]!); break;
+      const by = str("--by");
+      if (by !== undefined && by !== "sq") throw new UsageError("lit flow: --by accepts sq; use --by sq or omit it");
+      if (flags["--markdown"]) {
+        if (flags["--json"] || by !== undefined) throw new UsageError("lit flow: --markdown cannot be combined with --by or --json; use --by sq --json for grouped flow");
+        return { text: ops.flowMarkdownView(positional[0]!).markdown.trimEnd(), code: 0 };
+      }
+      result = ops.flow(positional[0]!, "json", by); break;
     }
     case "lit list": {
       count(spec, positional, 1);
@@ -444,10 +465,23 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit screen": {
       if (positional.length < 2) throw new UsageError(`usage: ares ${spec.usage}`);
       if (!!flags["--include"] === !!flags["--exclude"]) throw new UsageError("lit screen: exactly one of --include or --exclude");
-      result = await ops.screen(positional[0]!, positional.slice(1), flags["--include"] ? "include" : "exclude", str("--reason"), ctx, undefined, str("--code"));
+      result = await ops.screen(positional[0]!, positional.slice(1), flags["--include"] ? "include" : "exclude", str("--reason"), ctx, undefined, str("--code"), str("--sq")?.split(",").map(id => id.trim()));
       break;
     }
     case "lit card export": case "lit card import": {
+      const format = str("--format"), by = str("--by");
+      if (format !== undefined) {
+        count(spec, positional, 1);
+        if ((format !== "md" && format !== "csv") || (by !== undefined && by !== "sq"))
+          throw new UsageError("lit card export: use --format md or csv, optionally with --by sq");
+        if (str("--vault") !== undefined || str("--confirm") !== undefined || str("--model-family") !== undefined)
+          throw new UsageError("lit card export: choose a local --format report or --vault export");
+        const report = ops.cardReport(positional[0]!, format, by);
+        if (!flags["--json"]) return { text: report.text.trimEnd(), code: 0 };
+        result = report;
+        break;
+      }
+      if (by !== undefined) throw new UsageError("lit card export: --by requires --format md or csv");
       if (positional.length < 2) throw new UsageError(`usage: ares ${spec.usage}`);
       const vault = str("--vault");
       if (vault === undefined) throw new UsageError(`${spec.name}: --vault is required; pass the registered vault id (vmem vaults list)`);
@@ -470,7 +504,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 2);
       const file = str("--file");
       if (file === undefined) throw new UsageError("lit card: --file is required");
-      result = await ops.card(positional[0]!, positional[1]!, await readInput(file, io), ctx);
+      result = await ops.card(positional[0]!, positional[1]!, await readInput(file, io), ctx, str("--reason"));
       break;
     }
     case "lit verify": if (!positional.length) throw new UsageError(`usage: ares ${spec.usage}`); result = await ops.verify(positional[0]!, positional.slice(1), ctx); break;
@@ -514,6 +548,14 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       if (!report.ok) code = 1;
       result = report; break;
     }
+    case "evidence add": {
+      count(spec, positional, 1);
+      const file = str("--file");
+      if (file === undefined) throw new UsageError("evidence add: input missing; pass --file PATH or --file - with a JSON record");
+      result = await ops.surveyEvidenceAdd(positional[0]!, await readInput(file, io), ctx);
+      break;
+    }
+    case "evidence list": count(spec, positional, 1); result = ops.surveyEvidenceList(positional[0]!); break;
     case "paper plan set": {
       count(spec, positional, 1); const file = str("--file");
       if (file === undefined) throw new UsageError("paper plan set: input missing; pass --file PATH or --file - with a bounded version-1 paper-plan JSON");

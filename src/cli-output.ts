@@ -100,6 +100,19 @@ function gates(report: Report, values: unknown[], context: OutputContext, includ
     const decision = record(gate.decided), actor = record(decision.actor);
     return [text(gate.gate), stateCell(report, text(gate.state)), text(actor.id ?? actor.kind), relativeTime(decision.at, context.now)];
   }), 2, { dropEmptyColumns: false });
+  const precheck = record(entries.find(gate => gate.gate === "screen")?.precheck);
+  if (precheck.unverifiedCount || precheck.missingCardsCount) {
+    report.section("Screen precheck");
+    for (const [label, count, ids] of [
+      ["Unverified", precheck.unverifiedCount, precheck.unverified],
+      ["Missing or unreadable cards", precheck.missingCardsCount, precheck.missingCards],
+    ] as const) {
+      if (!count) continue;
+      report.note(`${label}: ${text(count)}`, "warning");
+      for (const id of array(ids)) report.note(text(id));
+      if (Number(count) > array(ids).length) report.note(`Showing the first ${array(ids).length}`);
+    }
+  }
 }
 
 const HIDDEN = /(?:sha256|hash|binding|^events$|manifestbytes|^rendered$|^abstract$)/i;
@@ -169,6 +182,14 @@ function checkReport(report: Report, command: string, value: Row, context: Outpu
     counts[value.ok === false ? "failed" : "ok"] = 1;
     report.section(value.ok === false ? "Failures" : "Passed").bullet(value.ok === false ? "fail" : "ok", value.ok === false ? "Check failed" : "No findings");
   }
+  const evidence = array(value.evidenceGradeMix).map(record);
+  if (command === "paper check" && evidence.length) {
+    report.section("Survey evidence").table(["Section", "Direct interview", "Indirect statement", "Literature", "Practitioner experience"], evidence.map(row => {
+      const grades = record(row.counts);
+      return [array(row.section).map(text).join(" / ") || "Before headings", text(grades["direct-interview"]),
+        text(grades["indirect-statement"]), text(grades.literature), text(grades["practitioner-experience"])];
+    }));
+  }
   report.summary(counts);
 }
 
@@ -180,10 +201,10 @@ const COMPLETED: Readonly<Record<string, string>> = {
   selection: "Saved the selection rule", "selection calibrate": "Recorded the calibration recommendation", "idea categories": "Saved the idea categories",
   "autonomy set": "Saved the autonomy policy", "executor set": "Saved the executor", "runners set": "Saved the runner trust root",
   "gate approve": "Approved the gate", "gate reject": "Rejected the gate",
-  "lit search": "Recorded the literature search", "lit screen": "Recorded the screening decision",
+  "lit document add": "Recorded the document declaration", "lit add": "Recorded the candidate", "lit search": "Recorded the literature search", "lit screen": "Recorded the screening decision",
   "lit verify": "Checked the selected identifiers", "lit card": "Saved the extraction card", "lit bib": "Built the verified bibliography",
   "plan set": "Saved the study plan", "watch set": "Saved the watch configuration", "paper build": "Built the checked manuscript", "renderer set": "Saved the renderer for this machine", "paper render record": "Recorded the render",
-  "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
+  "evidence add": "Registered the survey evidence", "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
   "attempt run": "Recorded the attempt", "attempt cancel": "Cancelled the attempt", "attempt reconcile": "Reconciled the attempts",
   "console add": "Registered the study", "console remove": "Removed the study registration",
   archive: "Published the selected notes", "retention prune": "Pruned the retained references", "lit card export": "Exported the selected cards", "lit export-refs": "Exported the selected references",
@@ -191,8 +212,8 @@ const COMPLETED: Readonly<Record<string, string>> = {
 
 const NEXT: Readonly<Record<string, string[]>> = {
   init: ["status"], scope: ["gate", "list"], protocol: ["executor", "check"], "protocol set": ["executor", "check"],
-  "executor set": ["executor", "check"], "lit search": ["lit", "list"], "lit screen": ["lit", "list"], "lit verify": ["lit", "list"],
-  "plan set": ["plan", "show"], "watch set": ["watch", "show"], "paper plan set": ["paper", "plan", "show"],
+  "executor set": ["executor", "check"], "lit document add": ["lit", "list"], "lit add": ["lit", "list"], "lit search": ["lit", "list"], "lit screen": ["lit", "list"], "lit verify": ["lit", "list"],
+  "plan set": ["plan", "show"], "watch set": ["watch", "show"], "evidence add": ["evidence", "list"], "paper plan set": ["paper", "plan", "show"],
   "paper build": ["review", "show"], "renderer set": ["renderer", "check"], "paper render record": ["paper", "render", "show"], "review add": ["review", "show"], selection: ["investigate", "show"], "idea categories": ["idea", "report"],
   "investigate close": ["investigate", "show"], "attempt reconcile": ["attempt", "list"], "gate approve": ["gate", "list"],
 };
@@ -215,17 +236,24 @@ function renderView(report: Report, command: string, result: unknown, context: O
     report.section("Literature").kv(Object.entries(literature).map(([key, field]) => [label(key), field]));
     return;
   }
+  if (command === "lit flow" && value.by === "sq") {
+    const showDocuments = Object.hasOwn(record(value.totals), "documentVerified");
+    const rows: Row[] = [...array(value.rows).map(record), { ...record(value.untagged), id: "Untagged", text: "" }, { ...record(value.totals), id: "Total", text: "" }];
+    report.section("Subquestions").table(["ID", "Included", "Verified", ...(showDocuments ? ["Documents"] : []), "Cards", "Question"], rows.map(row =>
+      [text(row.id), text(row.included), text(row.verified), ...(showDocuments ? [text(row.documentVerified)] : []), text(row.cards), text(row.text)]), showDocuments ? 5 : 4, { dropEmptyColumns: false });
+    return;
+  }
   if (command === "gate list") { gates(report, array(result), context); return; }
   if (command === "lit list") {
     const candidates = array(value.candidates).map(record);
-    const unverified = candidates.filter(row => row.status === "included" && row.verified !== true);
+    const unverified = candidates.filter(row => row.status === "included" && row.verified !== true && row.verificationGrade !== "document");
     if (unverified.length) {
       report.section("Attention").bullet("warn", `${unverified.length} listed references need verification`);
       if (context.values.dir) report.next(commandLine(["lit", "verify", context.values.dir]));
     }
     report.section("Candidates", `${candidates.length} of ${text(value.total)}`).table(
       ["ID", "Year", "Status", "Verified", "Title"],
-      candidates.map(candidate => [text(candidate.id), text(candidate.year), stateCell(report, text(candidate.status)), candidate.verified === true ? "yes" : "no", text(candidate.title)]),
+      candidates.map(candidate => [text(candidate.id), text(candidate.year), stateCell(report, text(candidate.status)), candidate.verificationGrade === "document" ? "document" : candidate.verified === true ? "yes" : "no", text(candidate.title)]),
       4, { columnCaps: [22, 4, 12, 8, null], dropEmptyColumns: false, clip: true },
     );
     if (!candidates.length) report.note("No candidates");
@@ -413,7 +441,7 @@ const HELP_GROUPS = [
   ["Experiments", "protocol", "executor", "runners", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage"],
   ["Harness and experience", "harness", "experience"],
   ["Memory", "archive", "lesson", "lessons", "skill"],
-  ["Paper and review", "paper", "renderer", "review", "cite"],
+  ["Paper and review", "paper", "renderer", "review", "cite", "evidence"],
   ["Integration", "setup", "console", "manifest", "mcp"],
 ] as const;
 
@@ -436,7 +464,7 @@ export function renderHelp(spec: CommandSpec | undefined, color: boolean, ascii:
       .section("Description").note(spec.summary, "value");
     if (usage.includes("<gate>")) {
       report.note("Gate names: scope, screen, design, final, review, plan:node-id,", "value")
-        .note("accept:artifact or harness:round-id", "value");
+        .note("accept:artifact, harness:round-id or document:sha256", "value");
     }
     const flags = Object.keys(spec.options).filter(flag => flag !== "--json")
       .map(flag => [helpFlagLabel(spec, flag), flagDescription(spec, flag)] as const);

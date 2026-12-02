@@ -283,6 +283,14 @@
     " ares Attempt logs\n\n▸ candidate stdout\nhello world",
     "\u001b[1;34m ares Attempt logs\u001b[0m\n\n\u001b[1;35m▸ candidate stdout\u001b[0m\nhello world"
   ],
+  "lit document add": [
+    " ares Lit document add\n  ✓  Recorded the document declaration · synthetic · available\n    →  ares lit list '/work/synthetic study'",
+    "\u001b[1;34m ares Lit document add\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Recorded the document declaration · synthetic · available\n    \u001b[36m→  ares lit list '/work/synthetic study'\u001b[0m"
+  ],
+  "lit add": [
+    " ares Lit add\n  ✓  Recorded the candidate · synthetic · available\n    →  ares lit list '/work/synthetic study'",
+    "\u001b[1;34m ares Lit add\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Recorded the candidate · synthetic · available\n    \u001b[36m→  ares lit list '/work/synthetic study'\u001b[0m"
+  ],
   "lit search": [
     " ares Lit search\n  ✓  Recorded the literature search · synthetic · available\n    →  ares lit list '/work/synthetic study'",
     "\u001b[1;34m ares Lit search\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Recorded the literature search · synthetic · available\n    \u001b[36m→  ares lit list '/work/synthetic study'\u001b[0m"
@@ -370,6 +378,14 @@
   "renderer check": [
     " ares Renderer check\n\n▸ Passed (1)\n  ✓  available\n\n✓ 1 ok",
     "\u001b[1;34m ares Renderer check\u001b[0m\n\n\u001b[1;35m▸ Passed\u001b[0m\u001b[90m (1)\u001b[0m\n  \u001b[1;32m✓ \u001b[0m available\n\n\u001b[1;32m✓ 1 ok\u001b[0m"
+  ],
+  "evidence add": [
+    " ares Evidence add\n  ✓  Registered the survey evidence · synthetic · available\n    →  ares evidence list '/work/synthetic study'",
+    "\u001b[1;34m ares Evidence add\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Registered the survey evidence · synthetic · available\n    \u001b[36m→  ares evidence list '/work/synthetic study'\u001b[0m"
+  ],
+  "evidence list": [
+    " ares Evidence list\n  Id:          synthetic\n  State:       available\n  Changed:     true\n  Started At:  1d ago",
+    "\u001b[1;34m ares Evidence list\u001b[0m\n  \u001b[34mId:\u001b[0m          synthetic\n  \u001b[34mState:\u001b[0m       available\n  \u001b[34mChanged:\u001b[0m     true\n  \u001b[34mStarted At:\u001b[0m  1d ago"
   ],
   "paper plan set": [
     " ares Paper plan set\n  ✓  Saved the paper plan · synthetic · available\n    →  ares paper plan show '/work/synthetic study'",

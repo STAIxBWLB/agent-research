@@ -18,6 +18,7 @@ async function study(codes = true) {
     ...searchRoutes(),
     ["https://api.crossref.org/works/10.1234/jrl.2024.001", ok(fixture("crossref.json"))],
     ["https://api.crossref.org/", status(404)],
+    ["https://doi.org/", status(404)],
     ["https://api.datacite.org/dois/10.5555/budget.2025.7", ok(fixture("datacite.json"))],
     ["https://export.arxiv.org/api/query?id_list=", ok(fixture("arxiv-search.xml"))],
   ]);

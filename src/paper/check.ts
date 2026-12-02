@@ -3,9 +3,11 @@ import { inspectFigures, type FigureFindingCode, type ImageLink } from "./figure
 import { CopilotAcceptError } from "../copilot.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { openStudy, readTextBounded, sha256 } from "../study.ts";
+import { openStudy, readLedger, readTextBounded, sha256 } from "../study.ts";
 import { loadCandidates } from "../lit/candidates.ts";
+import { referenceEligibility } from "../lit/documents.ts";
 import { checkCitations, citationOccurrences } from "../lit/cite.ts";
+import { evidenceGradeMix, isSurveyEvidenceKey, loadSurveyEvidence } from "./survey-evidence.ts";
 import { readCard } from "../lit/cards.ts";
 import { readProtocol } from "../exp/protocol.ts";
 import { readSelection } from "../exp/selection.ts";
@@ -177,12 +179,18 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
     if (placeholder.kind === "number") mark(citationMask, placeholder.start, placeholder.end);
   }
   for (const problem of parsed.findings) { mark(numberMask, problem.start, problem.end); mark(citationMask, problem.start, problem.end); }
-  const citationText = blank(manuscript, citationMask), candidates = loadCandidates(dir), citations = checkCitations(citationText, candidates);
+  const citationText = blank(manuscript, citationMask), candidates = loadCandidates(dir);
+  const surveyRows = study.mode === "survey" ? loadSurveyEvidence(dir) : undefined;
+  const surveyEvidence = new Map(surveyRows?.map(row => [row.key, row]));
+  const keys = surveyRows ? new Set(surveyEvidence.keys()) : undefined;
+  const eligible = referenceEligibility(readLedger(dir)), citations = checkCitations(citationText, candidates, eligible, keys);
+  const occurrences = citationOccurrences(citationText);
+  const gradeMix = evidenceGradeMix(manuscript, masks.headingHidden, occurrences, surveyEvidence);
   const plan = doc === "manuscript" ? readPaperPlanCheckSnapshot(dir, candidates) : undefined;
   const groups = new Map<number, number>();
-  for (const hit of citationOccurrences(citationText)) {
+  for (const hit of occurrences) {
     mark(numberMask, hit.start, hit.end); groups.set(hit.groupStart, hit.groupEnd);
-    if (citations.unknown.includes(hit.key)) findings.push(finding("unknown-citation", hit.start, hit.end, `citation ${hit.key}: unknown key; add and verify the reference, then regenerate the bibliography`));
+    if (citations.unknown.includes(hit.key)) findings.push(finding("unknown-citation", hit.start, hit.end, keys && isSurveyEvidenceKey(hit.key) ? `citation ${hit.key}: unknown evidence key; register it with ares evidence add or correct the citation` : `citation ${hit.key}: unknown key; add and verify the reference, then regenerate the bibliography`));
     else if (citations.notVerified.includes(hit.key)) findings.push(finding("unverified-citation", hit.start, hit.end, `citation ${hit.key}: not included and identifier-verified; inspect ares lit list, verify the reference or exclude this citation`));
   }
   // Only locator-number syntax is exempt inside citation brackets; arbitrary prose numbers remain checked.
@@ -217,7 +225,7 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
   for (const hit of hygieneFindings(manuscript, hiddenCode, masks.mask, citationText, settings)) {
     findings.push({ code: hit.code, severity: settings.blocking.includes(hit.code) ? "blocking" : "warning", section: hit.section, start: hit.start, end: hit.end, ...location(hit.start), message: hit.message });
   }
-  if (plan) for (const hit of paperPlanFindings(manuscript, masks.headingHidden, citationText, plan.plan, candidates)) findings.push({...hit, ...location(hit.start)});
+  if (plan) for (const hit of paperPlanFindings(manuscript, masks.headingHidden, citationText, plan.plan, candidates, eligible, keys)) findings.push({...hit, ...location(hit.start)});
   if (plan) for (const hit of paperPointFindings(dir, manuscript, masks.anchorHidden, masks.headingHidden, citationText, plan.plan)) findings.push({...hit, ...location(hit.start)});
   const claimPassages: ClaimPassageEvidence[] = [];
   if (plan) { const result = paperPassageFindings(dir, manuscript, masks.headingHidden, citationText, plan.plan, candidates); for (const hit of result.hits) findings.push({...hit, ...location(hit.start)}); claimPassages.push(...result.passages); }
@@ -228,8 +236,9 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
   for (const entry of resolution.placeholders) { rendered += manuscript.slice(cursor, entry.placeholder.start) + entry.rendered; cursor = entry.placeholder.end; }
   rendered += manuscript.slice(cursor);
   // Reused cards are planning aids: list every cited candidate whose card came from the vault, with its provenance.
-  const cited = loadCandidates(dir), unreadableCards: { citekey: string; id: string; message: string }[] = [];
+  const cited = candidates, unreadableCards: { citekey: string; id: string; message: string }[] = [];
   const reusedCards = citations.keys.flatMap(key => {
+    if (keys && isSurveyEvidenceKey(key)) return [];
     const candidate = cited.find(c => c.citekey === key);
     let card: ReturnType<typeof readCard>;
     // An unreadable card is reported (not hidden), but does not block the check: cards are planning aids, never evidence.
@@ -237,5 +246,5 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
     catch (error) { unreadableCards.push({ citekey: key, id: candidate!.id, message: error instanceof Error ? error.message : "card unreadable; record it again with ares lit card" }); return []; }
     return card?.reused ? [{ citekey: key, id: candidate!.id, vault: card.reused.vault, note: card.reused.note, at: card.reused.at, provenance: card.reused.provenance }] : [];
   });
-  return { ok: !findings.some(f => f.severity === "blocking"), settings, manuscriptSha256: sha256(manuscript), ...(plan ? {planSha256: plan.sha256} : {}), rendered, ...(figures ? { figures: figures.evidence } : {}), ...(claimPassages.length ? { claimPassages } : {}), placeholders: resolution.placeholders, findings: findings.sort((a, b) => a.start - b.start || a.code.localeCompare(b.code)), literals: resolution.literals, codeNumbers, codeNumberCount, citations, ...(reusedCards.length ? { reusedCards } : {}), ...(unreadableCards.length ? { unreadableCards } : {}) };
+  return { ok: !findings.some(f => f.severity === "blocking"), settings, manuscriptSha256: sha256(manuscript), ...(plan ? {planSha256: plan.sha256} : {}), rendered, ...(figures ? { figures: figures.evidence } : {}), ...(claimPassages.length ? { claimPassages } : {}), placeholders: resolution.placeholders, findings: findings.sort((a, b) => a.start - b.start || a.code.localeCompare(b.code)), literals: resolution.literals, codeNumbers, codeNumberCount, citations, ...(gradeMix.length ? { evidenceGradeMix: gradeMix } : {}), ...(reusedCards.length ? { reusedCards } : {}), ...(unreadableCards.length ? { unreadableCards } : {}) };
 }

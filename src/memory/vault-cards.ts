@@ -1,7 +1,7 @@
 import { sessionEnv } from "../session.ts";
 import { PROCESS_CONTEXT_ENV_KEYS, spawnRunner, type ProcessRunner } from "../exp/executor.ts";
 import { isVerified, loadCandidates, type Candidate } from "../lit/candidates.ts";
-import { CARD_BYTES, CARD_FIELDS, cardPath, readCard, validateCard, validateProvenance, type Card, type CardProvenance, type StoredCard } from "../lit/cards.ts";
+import { CARD_BYTES, CARD_FIELDS, cardPath, cardWriteFiles, readCard, validateCard, validateProvenance, type Card, type CardProvenance, type StoredCard } from "../lit/cards.ts";
 import { boundedText, commit, onlyKeys, openStudy, plain, prepareCommit, readLedger, sha256, withLock, type Actor, type PendingEvent } from "../study.ts";
 
 /**
@@ -278,7 +278,8 @@ export async function importCards(dirArg: string, vault: string, values: string[
   // One commit for every imported card; the candidate file, verification and gates are not written.
   await withLock(dir, () => {
     if (JSON.stringify(importPlan(dir, ids).map(p => p.key)) !== JSON.stringify(plan.map(p => p.key))) throw new Error("lit card import: a candidate or its card changed during the vault read; nothing was written, run the import again");
-    commit(dir, files, [...gate(), { actor, type: "lit.card.imported", data: { vault, cards: rows } }]);
+    const staged = files.flatMap(([, text], index) => cardWriteFiles(dir, ids[index]!, text, "Re-imported a planning card from vault").files);
+    commit(dir, staged, [...gate(), { actor, type: "lit.card.imported", data: { vault, cards: rows } }]);
   });
   return { vault, imported: rows };
 }

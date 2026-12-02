@@ -1,19 +1,22 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { plain, readJsonFile, sha256, writeAtomic, type Actor, type FileWrite } from "../study.ts";
+import type { DocumentRecord } from "./documents.ts";
 
-export interface Registry { title: string; authors: string[]; year?: number; venue?: string; type?: string }
+export interface Registry { title: string; authors: string[]; corporateAuthor?: string; authorOrganizations?: number[]; year?: number; venue?: string; type?: string }
+export type VerificationReason = "no-identifier" | "invalid-identifier" | "not-found" | "registry-error" | "invalid-metadata" | "title-mismatch" | "year-missing" | "year-mismatch";
 export interface Verification {
   syntax: "ok" | "none" | "bad"; exists: "yes" | "no" | "unknown"; match: "yes" | "partial" | "no" | "unknown";
-  via?: "crossref" | "datacite" | "arxiv"; checkedAt: string; error?: string; registry?: Registry;
+  via?: "crossref" | "doi.org" | "datacite" | "arxiv"; reason?: VerificationReason; checkedAt: string; error?: string; registry?: Registry;
   /** Hash of the identifiers, title and year that were checked; see verifySubject. */
   subject?: string;
 }
-export interface RawCandidate { title: string; authors: string[]; year?: number; venue?: string; doi?: string; arxivId?: string; url?: string; abstract?: string; source: string }
+export interface RawCandidate { title: string; authors: string[]; corporateAuthor?: string; authorOrganizations?: number[]; year?: number; venue?: string; doi?: string; arxivId?: string; isbn?: string; url?: string; abstract?: string; source: string }
 export interface Candidate extends Omit<RawCandidate, "source"> {
   id: string; sources: string[]; addedAt: string;
   status: "new" | "included" | "excluded"; reason?: string; decidedBy?: Actor; decidedAt?: string;
-  citekey?: string; verify?: Verification;
+  citekey?: string; verify?: Verification; document?: DocumentRecord;
+  sq?: { id: string; sha256: string }[];
   /** Other candidates that a record linked to this one but could not be absorbed (screened or keyed). */
   duplicates?: string[];
   /** Id (search-<n>) of the lit.search event that created this candidate; absent for candidates created before #103. */
@@ -40,6 +43,17 @@ export function normArxiv(id: string | undefined): string | undefined {
   return value || undefined;
 }
 
+export function normalizeIsbn(value: string): string | undefined {
+  const raw = value.toUpperCase().replace(/[\s-]+/g, "");
+  const weighted = (digits: string) => [...digits].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0);
+  if (/^97[89][0-9]{10}$/.test(raw)) return weighted(raw) % 10 === 0 ? raw : undefined;
+  if (!/^[0-9]{9}[0-9X]$/.test(raw)) return undefined;
+  const check = [...raw].reduce((sum, digit, index) => sum + (digit === "X" ? 10 : Number(digit)) * (10 - index), 0);
+  if (check % 11 !== 0) return undefined;
+  const stem = "978" + raw.slice(0, 9);
+  return stem + (10 - weighted(stem) % 10) % 10;
+}
+
 /** Clean one source record: bounded fields, arXiv DOIs mapped to the arXiv id. */
 export function cleanRaw(raw: RawCandidate): RawCandidate | undefined {
   const title = raw.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);
@@ -47,11 +61,18 @@ export function cleanRaw(raw: RawCandidate): RawCandidate | undefined {
   let doi = normDoi(raw.doi), arxivId = normArxiv(raw.arxivId);
   const arxivDoi = doi && ARXIV_DOI.exec(doi);
   if (arxivDoi) { arxivId ??= normArxiv(arxivDoi[1]); doi = undefined; }
+  const cleanAuthor = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, AUTHOR_MAX);
+  const byline = raw.authors.map((author, index) => ({ name: cleanAuthor(author), organizational: raw.authorOrganizations?.includes(index) === true }))
+    .filter(author => author.name).slice(0, AUTHORS_MAX);
+  const authorOrganizations = byline.flatMap((author, index) => author.organizational ? [index] : []);
+  const corporateAuthor = raw.corporateAuthor ? cleanAuthor(raw.corporateAuthor) : undefined;
   return {
-    title, authors: raw.authors.map(a => a.replace(/\s+/g, " ").trim().slice(0, AUTHOR_MAX)).filter(Boolean).slice(0, AUTHORS_MAX), source: raw.source,
+    title, ...(corporateAuthor ? { corporateAuthor } : {}), authors: byline.map(author => author.name), source: raw.source,
+    ...(authorOrganizations.length ? { authorOrganizations } : {}),
     ...(raw.year !== undefined && Number.isSafeInteger(raw.year) ? { year: raw.year } : {}),
     ...(raw.venue?.trim() ? { venue: raw.venue.trim().slice(0, 500) } : {}),
     ...(doi ? { doi } : {}), ...(arxivId ? { arxivId } : {}),
+    ...(raw.isbn ? { isbn: raw.isbn } : {}),
     ...(raw.url?.trim() ? { url: raw.url.trim().slice(0, 2000) } : {}),
     ...(raw.abstract?.trim() ? { abstract: raw.abstract.replace(/\s+/g, " ").trim().slice(0, ABSTRACT_MAX) } : {}),
   };
@@ -60,6 +81,7 @@ export function cleanRaw(raw: RawCandidate): RawCandidate | undefined {
 export function candidateId(raw: RawCandidate): string {
   if (raw.doi) return `doi:${raw.doi}`;
   if (raw.arxivId) return `arxiv:${raw.arxivId}`;
+  if (raw.isbn) return `isbn:${raw.isbn}`;
   return `title:${sha256(`${normTitle(raw.title)}|${raw.year ?? ""}`).slice(0, 12)}`;
 }
 
@@ -90,8 +112,12 @@ export function sameWork(list: Candidate[]): string[][] {
  */
 function absorb(into: Candidate, from: Omit<RawCandidate, "source"> & { sources?: string[]; source?: string }): void {
   for (const source of from.sources ?? (from.source ? [from.source] : [])) if (!into.sources.includes(source)) into.sources.push(source);
-  for (const key of ["doi", "arxivId", "year", "venue", "url", "abstract"] as const) if (into[key] === undefined && from[key] !== undefined) (into as unknown as Record<string, unknown>)[key] = from[key];
+  for (const key of ["doi", "arxivId", "isbn", "year", "venue", "url", "abstract"] as const) if (into[key] === undefined && from[key] !== undefined) (into as unknown as Record<string, unknown>)[key] = from[key];
   if (!into.authors.length && from.authors.length) into.authors = from.authors;
+  if (into.authors.length === from.authors.length && into.authors.every((name, index) => from.authors[index] === name)) {
+    if (into.corporateAuthor === undefined && from.corporateAuthor !== undefined) into.corporateAuthor = from.corporateAuthor;
+    if (into.authorOrganizations === undefined && from.authorOrganizations !== undefined) into.authorOrganizations = from.authorOrganizations;
+  }
 }
 function link(a: Candidate, b: Candidate): void {
   a.duplicates = [...new Set([...(a.duplicates ?? []), b.id])];
@@ -103,7 +129,7 @@ export function mergeCandidates(list: Candidate[], incoming: RawCandidate[], lim
   for (const raw of incoming) {
     const clean = cleanRaw(raw);
     if (!clean) { dropped++; continue; }
-    const matches = list.filter(c => (clean.doi && c.doi === clean.doi) || (clean.arxivId && c.arxivId === clean.arxivId) || titleKey(c) === titleKey(clean));
+    const matches = list.filter(c => !c.document && ((clean.doi && c.doi === clean.doi) || (clean.arxivId && c.arxivId === clean.arxivId) || titleKey(c) === titleKey(clean)));
     const [primary, ...others] = matches;
     if (primary) {
       // A record that links several candidates folds the unscreened, unkeyed ones into the first; the rest are flagged.
@@ -130,6 +156,24 @@ export function mergeCandidates(list: Candidate[], incoming: RawCandidate[], lim
   return { added, merged, dropped, linked, ...(absorbed ? { absorbed } : {}) };
 }
 
+/** Exact intake never merges merely because two titles happen to match. */
+export function mergeExactCandidate(list: Candidate[], raw: RawCandidate, kind: "doi" | "arxiv" | "isbn", value: string, limit: number): { id: string; added: number; merged: number } {
+  const clean = cleanRaw(raw);
+  if (!clean) throw new Error("lit add: missing registry title; check the identifier and retry with ares lit add");
+  const id = `${kind}:${value}`;
+  const key = kind === "arxiv" ? "arxivId" : kind;
+  const metadata = { ...clean, [key]: value };
+  const current = list.find(candidate => candidate.id === id) ?? list.find(candidate => candidate[key] === value);
+  if (current) {
+    absorb(current, metadata);
+    return { id: current.id, added: 0, merged: 1 };
+  }
+  if (list.length >= limit) throw new Error("lit add: study candidate limit reached; raise maxCandidates in the scope or use another study");
+  const { source, ...fields } = metadata;
+  list.push({ ...fields, id, sources: [source], addedAt: new Date().toISOString(), status: "new" });
+  return { id, added: 1, merged: 0 };
+}
+
 export function candidatesPath(dir: string): string { return join(dir, "literature", "candidates.json"); }
 export function loadCandidates(dir: string): Candidate[] {
   const path = candidatesPath(dir);
@@ -147,7 +191,7 @@ export function verifySubject(c: Pick<Candidate, "doi" | "arxivId" | "title" | "
   return sha256(JSON.stringify([c.doi ?? null, c.arxivId ?? null, normTitle(c.title), c.year ?? null]));
 }
 export function isVerified(c: Candidate): boolean {
-  return c.verify?.syntax === "ok" && c.verify.exists === "yes" && c.verify.match === "yes" && c.verify.subject === verifySubject(c);
+  return !c.document && c.verify?.syntax === "ok" && c.verify.exists === "yes" && c.verify.match === "yes" && c.verify.subject === verifySubject(c);
 }
 /** The screen gate binds to the included set. */
 export function includedHash(list: Candidate[]): string | undefined {

@@ -4,7 +4,21 @@
 
 - Serve MCP over a same-user Unix socket with `ares mcp --listen SOCKET` and optional `--idle-exit-ms` (#242). The manifest declares `mcp.shared` and the forwarded environment allowlist `mcp.env`. Each connection uses its own cwd and environment. N-1 (0.7.0) serves stdio and lacks socket flags and these manifest fields. Study and ledger formats are unchanged.
 
-- Pin `@staix/mcp-stdio` to 1.2.1. Stateless `server/discover` and the `-32022` stateless version refusals now advertise only `2026-07-28`. The 0.7.0 package advertised its initialize-era revisions in those lists as well. Initialize-era negotiation and ares ERROR/LIMIT refusals keep their prior behavior. Ares continues to serve stdio without the package's optional skills or Unix socket features.
+- Add a survey evidence registry with reserved `ev:` citations, declared grades per paper section and key/hash-only study exports (#225). N-1 (0.7.0) reads the study and v1 ledger envelope and ignores the additive registry and event. It has no evidence commands or tools and cannot resolve or route the new citation keys. No-registry bundles retain their previous shape.
+
+- Add document-grade verification for direct public HTTPS PDF and HTML references (#221). Explicit approval binds declared metadata to the original SHA-256 pin. Only included documents with current approval and matching bytes enter BibTeX and pass citation checks. The DOI/arXiv count is unchanged. N-1 (0.7.0) can read the additive candidate and v1 ledger records. It has no document intake command or tool, cannot decide document gates, and treats these references as unverified.
+
+- Add card reading depth and follow-ups, bounded overwrite history with reasons, local Markdown/CSV exports and structured corporate authors (#226). N-1 (0.7.0) refuses the new card fields as unknown when parsing those cards. It reads unchanged old cards and the additive candidate fields, but does not render corporate citation labels or provide local report or overwrite-history options.
+
+- Tag included candidates by scope subquestion with `lit screen --sq`, report counts with `lit flow --by sq`, and list missing verification and cards in the screen gate precheck (#223). N-1 (0.7.0) reads the existing candidate and ledger formats and ignores additive tag fields. It lacks tag management, grouped flow and precheck output. Screen approval rules are unchanged.
+
+- Add bounded HTTP 429 backoff, source skip reports, and scope source defaults (#224). `lit queries` reports source-level return and skip counts. N-1 (0.7.0) rejects the optional `defaultSources` and `subquestionSources` scope keys and ignores additive state, attempts and warning fields on existing v1 search ledger rows. Older scopes still default to all sources.
+
+- Add exact DOI, arXiv and ISBN intake with `lit add` and MCP `ares_lit_add` (#222). Re-add merges by identifier, and ISBN aliases share a canonical ISBN-13. N-1 (0.7.0) reads the additive candidate field and the existing v1 ledger envelope, omits the new ISBN list field, and has no exact add command or tool.
+
+- Improve literature verification (#227) with a conservative subtitle match and DOI metadata fallback through Crossref, doi.org and DataCite. Year matching is unchanged and lookup failures remain unknown. `lit list --json` exposes the consulted registry and a reason code for new unverified results. N-1 (0.7.0) reads the existing candidate record and ignores the additive reason field, while its list output lacks the registry and reason projection.
+
+- Pin `@staix/mcp-stdio` to 1.2.1. Stateless `server/discover` and the `-32022` stateless version refusals now advertise only `2026-07-28`. The 0.7.0 package advertised its initialize-era revisions in those lists as well. Initialize-era negotiation and ares ERROR/LIMIT refusals keep their prior behavior. Stdio negotiation is unchanged by the pin.
 ## [0.7.0] - 2026-12-02
 
 ### N-1 compatibility with 0.6.0

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { appendFileSync, mkdirSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
+import { litFlow } from "../src/lit/flow.ts";
 import { loadCandidates } from "../src/lit/candidates.ts";
 import { cardPath, readCard, validateCard } from "../src/lit/cards.ts";
 import { checkPaper } from "../src/paper/check.ts";
@@ -64,6 +65,7 @@ async function study() {
     ...searchRoutes(),
     ["https://api.crossref.org/works/10.1234/jrl.2024.001", ok(fixture("crossref.json"))],
     ["https://api.crossref.org/", status(404)],
+    ["https://doi.org/", status(404)],
     ["https://api.datacite.org/dois/10.5555/budget.2025.7", ok(fixture("datacite.json"))],
     ["https://export.arxiv.org/api/query?id_list=", ok(fixture("arxiv-search.xml"))],
   ]);
@@ -124,6 +126,30 @@ test("P2d: paper check reports an unreadable cited card instead of hiding it", a
   writeFileSync(join(dir, "paper", "manuscript.md"), `Prior work [@${key}].\n`);
   const report = checkPaper(dir);
   expect(report.unreadableCards).toEqual([{ citekey: key, id: DOI, message: expect.stringMatching(/unreadable, invalid JSON.*record the card again/) }]);
+  expect(report.reusedCards).toBeUndefined();
+});
+
+test.each(["literature", "literature/cards"])("paper check reports a linked %s card directory as unreadable", async component => {
+  const { dir, ctx } = await study();
+  await ops.gateDecide(dir, "screen", "approve", undefined, ctx);
+  await ops.bib(dir, ctx);
+  const key = loadCandidates(dir).find(c => c.id === DOI)!.citekey!;
+  mkdirSync(join(dir, "literature", "cards"), { recursive: true });
+  mkdirSync(join(dir, "paper"));
+  writeFileSync(join(dir, "paper", "manuscript.md"), `Prior work [@${key}].\n`);
+  expect(readCard(dir, DOI)).toBeUndefined();
+  await ops.card(dir, DOI, { summary: "Synthetic summary." }, ctx);
+  expect(litFlow(dir).cards).toBe(1);
+  expect(ops.status(dir).literature.cards).toBe(1);
+  const physical = join(dir, "physical-fixture"), alias = join(dir, component);
+  renameSync(alias, physical);
+  symlinkSync(physical, alias);
+  const cause = `${component} must be a readable physical directory`;
+  expect(() => readCard(dir, DOI)).toThrow(cause);
+  expect(litFlow(dir).cards).toBe(0);
+  expect(ops.status(dir).literature.cards).toBe(0);
+  const report = checkPaper(dir);
+  expect(report.unreadableCards).toEqual([{ citekey: key, id: DOI, message: expect.stringContaining(cause) }]);
   expect(report.reusedCards).toBeUndefined();
 });
 
@@ -209,10 +235,15 @@ test("AC2: a reused card never changes verification, screening or gate state", a
   await ops.cardExport(source.dir, [ARX], { vault: "test-vault", confirm: fingerprint }, ctx);
   const target = await study(), candidatesFile = join(target.dir, "literature", "candidates.json");
   await ops.gateDecide(target.dir, "screen", "approve", undefined, target.ctx);
-  const candidates = readFileSync(candidatesFile), gates = JSON.stringify(ops.gateList(target.dir));
+  const candidates = readFileSync(candidatesFile), gates = ops.gateList(target.dir);
   await ops.cardImport(target.dir, [ARX], { vault: "test-vault" }, { ...target.ctx, runner: vault.runner });
   expect(readFileSync(candidatesFile)).toEqual(candidates);
-  expect(JSON.stringify(ops.gateList(target.dir))).toBe(gates);
+  const after = ops.gateList(target.dir);
+  expect(after.map(({ precheck: _precheck, ...gate }) => gate)).toEqual(gates.map(({ precheck: _precheck, ...gate }) => gate));
+  const beforeScreen = gates.find(gate => gate.gate === "screen")!.precheck!;
+  expect(after.find(gate => gate.gate === "screen")?.precheck).toEqual({
+    ...beforeScreen, missingCards: beforeScreen.missingCards.filter(id => id !== ARX), missingCardsCount: beforeScreen.missingCardsCount - 1,
+  });
   const events = readLedger(target.dir).at(-1)!;
   expect(events.type).toBe("lit.card.imported");
   expect(loadCandidates(target.dir).map(c => [c.id, c.status, c.verify?.exists])).toEqual(JSON.parse(candidates.toString()).map((c: { id: string; status: string; verify?: { exists: string } }) => [c.id, c.status, c.verify?.exists]));

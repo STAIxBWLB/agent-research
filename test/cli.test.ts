@@ -52,6 +52,6 @@ describe("AC8 CLI", () => {
   });
   test("help and version", async () => {
     expect((await run(["--help"], {}, io())).text).toContain("lit verify");
-    expect((await run(["playbook"], {}, io())).text).toContain("Only included and verified papers");
+    expect((await run(["playbook"], {}, io())).text).toContain("Only included references with a current verification grade");
   });
 });

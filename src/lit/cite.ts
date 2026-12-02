@@ -1,3 +1,4 @@
+import { isSurveyEvidenceKey } from "../paper/survey-evidence.ts";
 import { isVerified, type Candidate } from "./candidates.ts";
 
 /** Keys cited as `[@key]` or `[see @a, p. 3; @b]` (Pandoc style). */
@@ -17,10 +18,10 @@ export function citedKeys(text: string): { count: number; keys: string[] } {
 }
 
 export interface CiteReport { ok: boolean; citations: number; keys: string[]; unknown: string[]; notVerified: string[] }
-export function checkCitations(text: string, list: Candidate[]): CiteReport {
+export function checkCitations(text: string, list: Candidate[], verified = isVerified, surveyEvidence?: ReadonlySet<string>): CiteReport {
   const { count, keys } = citedKeys(text);
-  const byKey = new Map(list.filter(c => c.citekey).map(c => [c.citekey!, c]));
-  const unknown = keys.filter(k => !byKey.has(k));
-  const notVerified = keys.filter(k => { const c = byKey.get(k); return !!c && !(c.status === "included" && isVerified(c)); });
+  const byKey = new Map(list.filter(c => c.citekey && !(surveyEvidence && isSurveyEvidenceKey(c.citekey))).map(c => [c.citekey!, c]));
+  const unknown = keys.filter(k => !byKey.has(k) && !surveyEvidence?.has(k));
+  const notVerified = keys.filter(k => { const c = byKey.get(k); return !!c && !(c.status === "included" && verified(c)); });
   return { ok: !unknown.length && !notVerified.length, citations: count, keys, unknown, notVerified };
 }

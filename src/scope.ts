@@ -1,10 +1,11 @@
+import { SOURCES, type SourceName } from "./lit/sources.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { boundedText, commit, onlyKeys, plain, readBytesBounded, readJsonFile, sha256, type Actor } from "./study.ts";
 
 export interface ExclusionCode { code: string; label: string }
-export interface Scope { question: string; subquestions: string[]; include: string[]; exclude: string[]; yearFrom?: number; yearTo?: number; maxCandidates: number; exclusionCodes?: ExclusionCode[] }
-const KEYS = ["question", "subquestions", "include", "exclude", "yearFrom", "yearTo", "maxCandidates", "exclusionCodes"] as const;
+export interface Scope { question: string; subquestions: string[]; include: string[]; exclude: string[]; yearFrom?: number; yearTo?: number; maxCandidates: number; exclusionCodes?: ExclusionCode[]; defaultSources?: SourceName[]; subquestionSources?: Record<string, SourceName[]> }
+const KEYS = ["question", "subquestions", "include", "exclude", "yearFrom", "yearTo", "maxCandidates", "exclusionCodes", "defaultSources", "subquestionSources"] as const;
 export const MAX_CANDIDATES = 5000, MAX_EXCLUSION_CODES = 30;
 /** Lower-case slug; "uncoded" names the group of exclusions without a code and is reserved. */
 export const EXCLUSION_CODE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -36,6 +37,20 @@ function year(value: unknown, what: string): number | undefined {
   return value as number;
 }
 
+function scopeSources(raw: unknown, field: string): SourceName[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > SOURCES.length || raw.some(value => !SOURCES.includes(value)) || new Set(raw).size !== raw.length)
+    throw new Error(`${field}: expected one to three unique sources; use openalex, s2 or arxiv`);
+  return raw as SourceName[];
+}
+function subquestionSources(raw: unknown, subquestions: readonly string[]): Record<string, SourceName[]> {
+  if (!plain(raw) || Object.keys(raw).length > 30)
+    throw new Error("scope.subquestionSources: expected a map; key source lists by declared subquestion text");
+  return Object.fromEntries(Object.entries(raw).map(([question, sources]) => {
+    if (!subquestions.includes(question) || question.length > 500) throw new Error("scope.subquestionSources: unmappable subquestion; use exact subquestions entry text of at most 500 characters");
+    return [question, scopeSources(sources, "scope.subquestionSources entry")];
+  }));
+}
+
 export function validateScope(raw: unknown): Scope {
   if (!plain(raw)) throw new Error("scope: JSON object required");
   onlyKeys(raw, KEYS, "scope");
@@ -44,15 +59,27 @@ export function validateScope(raw: unknown): Scope {
   const max = raw.maxCandidates ?? 500;
   if (!Number.isSafeInteger(max) || (max as number) < 1 || (max as number) > MAX_CANDIDATES) throw new Error(`scope.maxCandidates: 1..${MAX_CANDIDATES}`);
   const codes = exclusionCodes(raw.exclusionCodes);
+  const subquestions = list(raw.subquestions, "scope.subquestions", 30, 1000);
   return {
     question: boundedText(raw.question, "scope.question", 2000),
-    subquestions: list(raw.subquestions, "scope.subquestions", 30, 1000),
+    subquestions,
     include: list(raw.include, "scope.include", 50, 500),
     exclude: list(raw.exclude, "scope.exclude", 50, 500),
     ...(yearFrom !== undefined ? { yearFrom } : {}), ...(yearTo !== undefined ? { yearTo } : {}),
     maxCandidates: max as number,
     ...(codes ? { exclusionCodes: codes } : {}),
+    ...(raw.defaultSources === undefined ? {} : { defaultSources: scopeSources(raw.defaultSources, "scope.defaultSources") }),
+    ...(raw.subquestionSources === undefined ? {} : { subquestionSources: subquestionSources(raw.subquestionSources, subquestions) }),
   };
+}
+
+/** Stable for a given position and exact stored subquestion text. */
+export function scopeSubquestions(scope: Scope | undefined): { id: string; text: string; sha256: string }[] {
+  return (scope?.subquestions ?? []).map((text, index) => ({ id: `SQ${index + 1}`, text, sha256: sha256(text) }));
+}
+
+export function taggedSubquestions(questions: ReturnType<typeof scopeSubquestions>, tags: readonly { id: string; sha256: string }[] | undefined) {
+  return questions.filter(question => Array.isArray(tags) && tags.some(tag => tag?.id === question.id && tag.sha256 === question.sha256));
 }
 
 export function scopePath(dir: string): string { return join(dir, "scope.json"); }
