@@ -15,6 +15,7 @@ export interface Candidate extends Omit<RawCandidate, "source"> {
   id: string; sources: string[]; addedAt: string;
   status: "new" | "included" | "excluded"; reason?: string; decidedBy?: Actor; decidedAt?: string;
   citekey?: string; verify?: Verification;
+  sq?: { id: string; sha256: string }[];
   /** Other candidates that a record linked to this one but could not be absorbed (screened or keyed). */
   duplicates?: string[];
   /** Id (search-<n>) of the lit.search event that created this candidate; absent for candidates created before #103. */

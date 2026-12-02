@@ -63,6 +63,8 @@ ares cite check study draft.md              # exit 1 on unknown or unverified [@
 
 `lit flow` reports the selection flow from the ledger and candidate file alone: search window (first and last search, `--year-from` values given, scope years), records per source, total records, duplicates merged, unique candidates, screened, excluded by code, unscreened, included, identifier-verified and with extraction cards. `scope.json` may declare `exclusionCodes: [{"code": "off-topic", "label": "Outside the review topic"}]` (at most 30, lower-case slugs); `lit screen --exclude --code off-topic` records one, an undeclared code is refused, and without codes every exclusion counts as one `uncoded` group. Manuscripts cite the counts as `{{n:lit.flow.records}}`, `duplicates`, `unique`, `screened`, `excluded`, `excluded.<code>`, `unscreened`, `included`, `verified` and `cards`; they resolve in survey and experiment studies only while the `screen` gate is approved for the current included set, and give `unresolved-ref` otherwise. `lit flow --markdown` prints a table whose numbers are those placeholders, ready to paste. Searches record `--year-from` only when it is given.
 
+Tag include decisions with `ares lit screen <dir> <id>... --include --sq SQ1,SQ2`. IDs follow the scope's subquestion order. Supplied tags replace the candidate's tags, an include without tags preserves them, and an exclusion clears them. Tags stay bound to the text they were assigned to. `ares lit flow <dir> --by sq --json` groups included, verified and card counts by current subquestion and includes an untagged bucket. A paper tagged to two questions counts in both rows and only once in the totals. `ares gate list` shows the screen precheck for included papers with missing verification or missing or unreadable cards, up to 100 IDs per list plus full counts. The precheck is informational.
+
 When `--source` is omitted, `lit search` uses the exact subquestion's `subquestionSources` entry, then scope `defaultSources`, then all sources. Each configured list has one to three unique values from `openalex`, `s2` and `arxiv`. Scope setup warns when Semantic Scholar is configured without `S2_API_KEY`. A source that responds with HTTP 429 gets up to two retries with bounded waits. A `Retry-After` beyond 2.5 seconds skips that retry. Search results and the ledger report attempted and skipped sources, and `lit queries` includes per-source return and skip counts.
 
 Use `ares lit add <dir> --doi DOI`, `--arxiv ID` or `--isbn ISBN` to add one exact candidate without a free-text search. DOI and arXiv use their verification lookups, and ISBN uses Open Library. An equivalent ISBN-10 or ISBN-13 points to the same candidate. Re-adding an identifier preserves screening and its existing ID. New candidates start unscreened and unverified. An ISBN alone is an intake identifier, while verification still requires a DOI or arXiv ID.
@@ -906,9 +908,9 @@ ares attempt logs <dir> <id> [--stage candidate|evaluator] [--candidate-stage NA
 ares lit add <dir> [ --doi DOI | --arxiv ID | --isbn ISBN ] [--json]
 ares lit search <dir> <query> [--source openalex|s2|arxiv|all] [--limit 1..50] [--year-from YYYY] [--intent lexical|semantic|background] [--json]
 ares lit queries <dir> [--json]
-ares lit flow <dir> [--markdown] [--json]
+ares lit flow <dir> [--by sq] [--markdown] [--json]
 ares lit list <dir> [--status new|included|excluded] [--limit 1..500] [--json]
-ares lit screen <dir> <id>... --include|--exclude [--code CODE] [--reason TEXT] [--json]
+ares lit screen <dir> <id>... --include|--exclude [--sq IDS] [--code CODE] [--reason TEXT] [--json]
 ares lit card <dir> <id> --file PATH|- [--json]
 ares lit card export <dir> <id>... --vault ID [--model-family NAME] [--confirm FINGERPRINT] [--json]
 ares lit card import <dir> <id>... --vault ID [--json]

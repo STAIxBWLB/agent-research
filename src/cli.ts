@@ -431,8 +431,13 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit queries": count(spec, positional, 1); result = ops.queries(positional[0]!); break;
     case "lit flow": {
       count(spec, positional, 1);
-      if (flags["--markdown"]) { if (flags["--json"]) throw new UsageError("lit flow: choose one of --markdown or --json"); return { text: ops.flowMarkdownView(positional[0]!).markdown.trimEnd(), code: 0 }; }
-      result = ops.flow(positional[0]!); break;
+      const by = str("--by");
+      if (by !== undefined && by !== "sq") throw new UsageError("lit flow: --by accepts sq; use --by sq or omit it");
+      if (flags["--markdown"]) {
+        if (flags["--json"] || by !== undefined) throw new UsageError("lit flow: --markdown cannot be combined with --by or --json; use --by sq --json for grouped flow");
+        return { text: ops.flowMarkdownView(positional[0]!).markdown.trimEnd(), code: 0 };
+      }
+      result = ops.flow(positional[0]!, "json", by); break;
     }
     case "lit list": {
       count(spec, positional, 1);
@@ -443,7 +448,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit screen": {
       if (positional.length < 2) throw new UsageError(`usage: ares ${spec.usage}`);
       if (!!flags["--include"] === !!flags["--exclude"]) throw new UsageError("lit screen: exactly one of --include or --exclude");
-      result = await ops.screen(positional[0]!, positional.slice(1), flags["--include"] ? "include" : "exclude", str("--reason"), ctx, undefined, str("--code"));
+      result = await ops.screen(positional[0]!, positional.slice(1), flags["--include"] ? "include" : "exclude", str("--reason"), ctx, undefined, str("--code"), str("--sq")?.split(",").map(id => id.trim()));
       break;
     }
     case "lit card export": case "lit card import": {

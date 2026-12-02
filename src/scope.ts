@@ -73,6 +73,11 @@ export function validateScope(raw: unknown): Scope {
   };
 }
 
+/** Stable for a given position and exact stored subquestion text. */
+export function scopeSubquestions(scope: Scope | undefined): { id: string; text: string; sha256: string }[] {
+  return (scope?.subquestions ?? []).map((text, index) => ({ id: `SQ${index + 1}`, text, sha256: sha256(text) }));
+}
+
 export function scopePath(dir: string): string { return join(dir, "scope.json"); }
 const SCOPE_BYTES = 65_536;
 export function scopeHash(dir: string): string | undefined {
