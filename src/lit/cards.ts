@@ -1,4 +1,4 @@
-import { lstatSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { boundedText, onlyKeys, physicalDirectory, plain, readTextBounded, sha256 } from "../study.ts";
 
@@ -69,19 +69,38 @@ export function validateProvenance(raw: unknown, what: string): CardProvenance {
   return { studySha256: raw.studySha256, extractedAt: raw.extractedAt, extractor: { kind, ...(family !== undefined ? { modelFamily: family as string } : {}) } };
 }
 
+const CARDS_DIR = join("literature", "cards");
+// Undefined means absent; null means both directories are physical.
+function unsafeCardDirectory(dir: string): string | null | undefined {
+  for (const component of ["literature", CARDS_DIR]) {
+    try {
+      if (!physicalDirectory(join(dir, component), () => new Error("unsafe card directory"))) return undefined;
+    } catch {
+      return component;
+    }
+  }
+  return null;
+}
+
+/** Count physical card files without reading their payloads. Unsafe directories contribute no cards. */
+export function countCards(dir: string, ids?: readonly string[]): number {
+  if (unsafeCardDirectory(dir) !== null) return 0;
+  const cards = join(dir, CARDS_DIR);
+  const paths = ids === undefined ? readdirSync(cards).filter(name => name.endsWith(".json")).map(name => join(cards, name))
+    : ids.map(id => cardPath(dir, id));
+  return paths.filter(path => {
+    try { return lstatSync(path).isFile(); }
+    catch { return false; }
+  }).length;
+}
+
 /** A stored card file: the user fields plus id and, for imported cards, the reuse record. */
 export function readCard(dir: string, id: string): StoredCard | undefined {
-  const path = cardPath(dir, id), where = join("literature", "cards");
+  const path = cardPath(dir, id), where = CARDS_DIR;
   const notRegular = () => new Error(`card ${id}: ${where} holds a link or special file; a card must be a regular physical file, so remove the link and restore the card from the ledger's lit.card hash or record the card again`);
-  for (const component of ["literature", where]) {
-    let present: boolean;
-    try {
-      present = physicalDirectory(join(dir, component), () => new Error("unsafe card directory"));
-    } catch {
-      throw new Error(`card ${id}: ${component} must be a readable physical directory and cannot be a link or special file; restore physical directories and record the card again with ares lit card`);
-    }
-    if (!present) return undefined;
-  }
+  const unsafe = unsafeCardDirectory(dir);
+  if (unsafe === undefined) return undefined;
+  if (unsafe !== null) throw new Error(`card ${id}: ${unsafe} must be a readable physical directory and cannot be a link or special file; restore physical directories and record the card again with ares lit card`);
   let stat: Stats;
   try { stat = lstatSync(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw new Error(`card ${id}: unreadable card path; restore ${where} from the ledger's lit.card hash or record the card again`); }
@@ -107,5 +126,5 @@ export function readCard(dir: string, id: string): StoredCard | undefined {
 /** A readable, collision-free file name for a candidate id such as `doi:10.1/x`. */
 export function cardPath(dir: string, id: string): string {
   const readable = id.toLowerCase().replace(/[^a-z0-9.-]+/g, "_").slice(0, 80);
-  return join(dir, "literature", "cards", `${readable}-${sha256(id).slice(0, 8)}.json`);
+  return join(dir, CARDS_DIR, `${readable}-${sha256(id).slice(0, 8)}.json`);
 }

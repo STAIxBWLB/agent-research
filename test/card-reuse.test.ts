@@ -5,6 +5,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, symlinkS
 import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
+import { litFlow } from "../src/lit/flow.ts";
 import { loadCandidates } from "../src/lit/candidates.ts";
 import { cardPath, readCard, validateCard } from "../src/lit/cards.ts";
 import { checkPaper } from "../src/paper/check.ts";
@@ -136,11 +137,16 @@ test.each(["literature", "literature/cards"])("paper check reports a linked %s c
   mkdirSync(join(dir, "paper"));
   writeFileSync(join(dir, "paper", "manuscript.md"), `Prior work [@${key}].\n`);
   expect(readCard(dir, DOI)).toBeUndefined();
+  await ops.card(dir, DOI, { summary: "Synthetic summary." }, ctx);
+  expect(litFlow(dir).cards).toBe(1);
+  expect(ops.status(dir).literature.cards).toBe(1);
   const physical = join(dir, "physical-fixture"), alias = join(dir, component);
   renameSync(alias, physical);
   symlinkSync(physical, alias);
   const cause = `${component} must be a readable physical directory`;
   expect(() => readCard(dir, DOI)).toThrow(cause);
+  expect(litFlow(dir).cards).toBe(0);
+  expect(ops.status(dir).literature.cards).toBe(0);
   const report = checkPaper(dir);
   expect(report.unreadableCards).toEqual([{ citekey: key, id: DOI, message: expect.stringContaining(cause) }]);
   expect(report.reusedCards).toBeUndefined();

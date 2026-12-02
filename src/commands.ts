@@ -40,7 +40,7 @@ import { foldPlan, readPlanState, planGateBinding, prepareControl, type ControlR
 import { setPlan } from "./plan/definition.ts";
 export { manifest } from "./manifest.ts";
 import { exportBundle } from "./study-export.ts";
-import { existsSync, readdirSync, utimesSync } from "node:fs";
+import { existsSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
 import { readScope, scopeHash, setScope } from "./scope.ts";
@@ -52,7 +52,7 @@ import { searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
 import { verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, renderBib } from "./lit/bibtex.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
-import { cardPath, validateCard } from "./lit/cards.ts";
+import { cardPath, countCards, validateCard } from "./lit/cards.ts";
 import { createVaultClient, exportCards, exportDeadline, exportRefs, importCards, listCards, previewCardExport, previewRefExport } from "./memory/vault-cards.ts";
 import { designBinding, protocolHash, readDesign, readProtocol, setProtocol } from "./exp/protocol.ts";
 import { requireExperiment } from "./study.ts";
@@ -236,7 +236,7 @@ export const attemptLogs = (dir: string, id: string, options: LogOptions, ctx: C
 
 export function status(dirArg: string) {
   const { dir, study } = openStudy(dirArg), events = readLedger(dir), list = loadCandidates(dir), bind = binder(dir);
-  const cardsDir = join(dir, "literature", "cards"), bibPath = join(dir, "refs", "references.bib");
+  const bibPath = join(dir, "refs", "references.bib");
   const count = (s: Candidate["status"]) => list.filter(c => c.status === s).length;
   const included = list.filter(c => c.status === "included");
   return {
@@ -246,7 +246,7 @@ export function status(dirArg: string) {
     literature: {
       candidates: list.length, new: count("new"), included: included.length, excluded: count("excluded"),
       verified: included.filter(isVerified).length, unverified: included.filter(c => !isVerified(c)).length,
-      cards: existsSync(cardsDir) ? readdirSync(cardsDir).filter(f => f.endsWith(".json")).length : 0,
+      cards: countCards(dir),
     },
     bib: existsSync(bibPath) ? { path: bibPath, sha256: sha256(readBytesBounded(bibPath, BIB_BYTES)) } : null,
     events: events.length,
