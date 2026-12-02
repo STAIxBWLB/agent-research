@@ -103,7 +103,9 @@ function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<st
     if (!verifiedKeys.has(key)) {
       const candidate = matches[0]!;
       if (candidate.status !== "included") invalid("scope reference is excluded or unscreened; include it through ares lit screen before routing it");
-      if (!eligible(candidate)) invalid("scope reference has no current verification; run ares lit verify and approve its document gate when applicable");
+      if (!eligible(candidate)) invalid(candidate.document
+        ? "scope document has no current grade; run ares lit verify and approve its document gate for the matching file"
+        : "scope reference is not identifier-verified or its verification is stale");
       verifiedKeys.add(key);
     }
     return key;

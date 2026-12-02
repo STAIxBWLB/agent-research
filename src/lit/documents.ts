@@ -1,4 +1,4 @@
-import { boundedText, sha256, type LedgerEvent } from "../study.ts";
+import { boundedText, isDocumentGate, sha256, type LedgerEvent } from "../study.ts";
 import { isVerified, type Candidate } from "./candidates.ts";
 
 export interface DocumentDeclaration {
@@ -47,19 +47,21 @@ export function documentBinding(d: DocumentRecord | undefined): string | undefin
   return d?.pin && sha256(JSON.stringify([d.url, d.title, d.publisher, d.type, d.year, d.issueDate, d.version, d.pin.sha256, d.pin.mediaType]));
 }
 
-export function referenceEligibility(events: LedgerEvent[]): (candidate: Candidate) => boolean {
-  const approvals = new Map<unknown, unknown>();
-  for (const { type, data, actor } of events) {
-    if (typeof data.gate !== "string" || !data.gate.startsWith("document:")) continue;
-    if (type === "gate.approve") {
-      if (actor.kind === "auto") approvals.delete(data.gate);
-      else approvals.set(data.gate, data.binding);
-    }
-    if (type === "gate.reject") approvals.delete(data.gate);
+export function documentDecisions(events: LedgerEvent[]): Map<string, LedgerEvent> {
+  const decisions = new Map<string, LedgerEvent>();
+  for (const event of events) {
+    const { type, data } = event;
+    if ((type === "gate.approve" || type === "gate.reject") && typeof data.gate === "string" && isDocumentGate(data.gate) && typeof data.binding === "string")
+      decisions.set(data.gate, event);
   }
+  return decisions;
+}
+
+export function referenceEligibility(events: LedgerEvent[], decisions = documentDecisions(events)): (candidate: Candidate) => boolean {
   return candidate => {
     if (!candidate.document) return isVerified(candidate);
-    const binding = documentBinding(candidate.document);
-    return !!binding && typeof candidate.document.accessedAt === "string" && candidate.document.check?.state === "current" && approvals.get(candidate.id) === binding;
+    const binding = documentBinding(candidate.document), approval = decisions.get(candidate.id);
+    return !!binding && typeof candidate.document.accessedAt === "string" && candidate.document.check?.state === "current"
+      && approval?.type === "gate.approve" && approval.actor.kind !== "auto" && approval.data.binding === binding;
   };
 }

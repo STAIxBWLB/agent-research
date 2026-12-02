@@ -52,7 +52,7 @@ import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/source
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, citationLabel, corporateAuthor, renderBib } from "./lit/bibtex.ts";
 import { DocumentFetchError } from "./lit/document-fetch.ts";
-import { documentBinding, documentDeclaration, referenceEligibility } from "./lit/documents.ts";
+import { documentBinding, documentDecisions, documentDeclaration, referenceEligibility } from "./lit/documents.ts";
 import { checkCitations, citationOccurrences } from "./lit/cite.ts";
 export { cardReport } from "./lit/card-report.ts";
 import { cardPath, cardWriteFiles, countCards, readCard, validateCard } from "./lit/cards.ts";
@@ -275,9 +275,8 @@ export async function scope(dirArg: string, raw: unknown, ctx: Ctx) {
   });
 }
 
-function screenPrecheck(dir: string) {
-  const included = loadCandidates(dir).filter(candidate => candidate.status === "included");
-  const eligible = referenceEligibility(readLedger(dir));
+function screenPrecheck(dir: string, candidates: Candidate[], eligible: (candidate: Candidate) => boolean) {
+  const included = candidates.filter(candidate => candidate.status === "included");
   const unverified = included.filter(candidate => !eligible(candidate)).map(candidate => candidate.id);
   const missingCards = included.filter(candidate => {
     try { return !readCard(dir, candidate.id); }
@@ -293,8 +292,14 @@ export function gateList(dirArg: string) {
   const plan = foldPlan(events);
   const accepts = ACCEPT_ARTIFACTS.filter(artifact => resolveAutonomy(study.autonomy, `accept:${artifact}`) === "copilot").map(artifact => `accept:${artifact}` as GateName);
   const gates: GateName[] = [...accepts, ...(study.mode === "experiment" && bind("runners") ? ["runners" as const] : []), ...GATES.filter(g => (g !== "design" && g !== "final") || study.mode === "experiment"), ...(plan?.nodes.filter(n => n.kind === "gate").map(n => `plan:${n.id}` as GateName) ?? []), ...harness.map(round => `harness:${round.id}` as GateName)];
-  for (const c of loadCandidates(dir)) if (c.document && isDocumentGate(c.id)) gates.push(c.id);
-  return gates.map(g => ({ ...gateState(g, events, bind), ...(g === "screen" ? { precheck: screenPrecheck(dir) } : {}) }));
+  const candidates = loadCandidates(dir), decisions = documentDecisions(events);
+  const eligible = referenceEligibility(events, decisions);
+  for (const c of candidates) if (c.document && isDocumentGate(c.id)) gates.push(c.id);
+  return gates.map(g => {
+    const decision = decisions.get(g);
+    return { ...gateState(g, isDocumentGate(g) ? (decision ? [decision] : []) : events, bind),
+      ...(g === "screen" ? { precheck: screenPrecheck(dir, candidates, eligible) } : {}) };
+  });
 }
 
 export async function gateDecide(dirArg: string, gate: string, decision: "approve" | "reject", reason: string | undefined, ctx: Ctx, guard?: () => void) {
