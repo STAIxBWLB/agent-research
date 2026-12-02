@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
 import { candidatesPath, includedHash, isVerified, loadCandidates, type Candidate } from "./candidates.ts";
-import { cardPath } from "./cards.ts";
+import { countCards } from "./cards.ts";
 import { readScope, scopeSubquestions } from "../scope.ts";
 import { gateState, openStudy, readLedger, type LedgerEvent } from "../study.ts";
 
@@ -36,7 +35,7 @@ export function flowFrom(dir: string, events: LedgerEvent[], candidates: Candida
     screened: included.length + excluded.length, excluded: excluded.length, excludedByCode,
     exclusionCodes: codes, unscreened: candidates.length - included.length - excluded.length,
     included: included.length, verified: included.filter(isVerified).length,
-    cards: included.filter(c => existsSync(cardPath(dir, c.id))).length,
+    cards: countCards(dir, included.map(c => c.id)),
   };
 }
 export type Flow = ReturnType<typeof flowFrom>;

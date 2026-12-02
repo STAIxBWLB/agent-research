@@ -60,6 +60,17 @@ export function writeAtomic(path: string, text: string | Uint8Array, maxBytes: n
   try { renameSync(tmp, path); } catch (error) { try { unlinkSync(tmp); } catch { /* already gone */ } throw error; }
 }
 
+/** Check a directory component without following links. Only absence is returned as false. */
+export function physicalDirectory(file: string, unsafe: () => Error): boolean {
+  try {
+    if (!lstatSync(file).isDirectory()) throw unsafe();
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 /** Read a regular file, stopping one byte past `maxBytes`: special files and oversize files are refused without buffering them. */
 export interface ReadOptions { noFollow?: boolean; uid?: number }
 function readChunksBounded(path: string, maxBytes: number, options: ReadOptions, consume: (chunk: Buffer) => void): number {
