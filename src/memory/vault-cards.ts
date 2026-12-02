@@ -1,3 +1,4 @@
+import { sessionEnv } from "../session.ts";
 import { PROCESS_CONTEXT_ENV_KEYS, spawnRunner, type ProcessRunner } from "../exp/executor.ts";
 import { isVerified, loadCandidates, type Candidate } from "../lit/candidates.ts";
 import { CARD_BYTES, CARD_FIELDS, cardPath, readCard, validateCard, validateProvenance, type Card, type CardProvenance, type StoredCard } from "../lit/cards.ts";
@@ -34,7 +35,7 @@ export interface VaultClient {
 function fail(what: string): never { throw new Error(`vault-mem ${what}; check vmem --version and vmem status, then retry`); }
 /** The process boundary returns projections only; raw output and note bodies never reach errors or the study. */
 /** `beforeCall` runs before every vmem subprocess and may throw to stop the operation (the export-refs time bound). */
-export function createVaultClient(vault: string, cwd: string, runner: ProcessRunner = spawnRunner, env: NodeJS.ProcessEnv = process.env, beforeCall?: () => void): VaultClient {
+export function createVaultClient(vault: string, cwd: string, runner: ProcessRunner = spawnRunner, env: NodeJS.ProcessEnv = sessionEnv(), beforeCall?: () => void): VaultClient {
   if (!VAULT_ID.test(vault)) throw new Error("--vault: registered vault id (lower-case letters, digits, - or _); list them with vmem vaults list");
   const context = Object.fromEntries([...PROCESS_CONTEXT_ENV_KEYS, "HOME", "PATH", "VMEM_HOME"].flatMap(key => env[key] === undefined ? [] : [[key, env[key]!]]));
   const call = async (args: string[], stdin?: string): Promise<{ code: number; json: unknown; unknownSection: boolean }> => {

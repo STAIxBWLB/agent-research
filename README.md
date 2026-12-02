@@ -925,7 +925,7 @@ ares paper plan show <dir> [--json]
 ares paper check <dir> [--doc manuscript|slides] [--json]
 ares cite check <dir> <draft> [--json]
 ares playbook
-ares mcp
+ares mcp [--listen SOCKET [--idle-exit-ms N]]
 ```
 <!-- /facts:commands -->
 
@@ -964,6 +964,10 @@ Keys are sent with requests only; they are never written to the study.
 ## Not implemented yet
 
 Automatic idea generation, significance tests, automatic manuscript writing/reviewing, LaTeX/PDF builds and venue templates.
+
+## MCP transport
+
+Run `ares mcp` for newline-delimited stdio, or `ares mcp --listen /absolute/path/ares.sock [--idle-exit-ms N]` for a same-user Unix socket on macOS or Linux. Each socket connection starts its own MCP session. Its hello frame supplies the client's working directory and the environment keys listed in `ares manifest --json` under `mcp.env`. Manifest `mcp.shared` allows asuite to multiplex sessions in one backend. Use an unused socket path in an existing writable directory. Omit the idle timeout to keep listening.
 
 ## Release
 

@@ -1,3 +1,4 @@
+import { sessionEnv } from "../session.ts";
 import type {SourceBudget} from "./source-budget.ts";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
@@ -85,7 +86,7 @@ export async function readScreenedAmem(cwd: string, id: string, options: {runner
   const expired = new Promise<never>((_resolve, reject) => {deadline = () => {refuse(); reject(new Error("amem unavailable"));};});
   void expired.catch(() => {});
   const timer = setTimeout(deadline, timeoutMs), decoder = new TextDecoder("utf-8", {fatal: true});
-  const env = options.env ?? process.env, context = Object.fromEntries(ENV.flatMap(key => env[key] === undefined ? [] : [[key, env[key]!]]));
+  const env = options.env ?? sessionEnv(), context = Object.fromEntries(ENV.flatMap(key => env[key] === undefined ? [] : [[key, env[key]!]]));
   const child = Promise.resolve().then(() => (options.runner ?? exactRunner)({command: "amem", args: ["mcp"], cwd, env: context, stdin: input.stream(), signal: stop.signal, timeoutMs, maxOutputBytes,
     stdoutSink(chunk) {
       try {

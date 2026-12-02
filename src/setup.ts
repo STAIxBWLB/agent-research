@@ -1,6 +1,6 @@
 import { applyEntry, EntryRefusal, HOSTS, planEntry, readEntryReceipt, resolveHostPaths, undoEntry, type EntryPlan, type EntryTarget, type RefusalCode } from "@staix/agent-hosts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { sessionCwd, sessionHome } from "./session.ts";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -181,12 +181,12 @@ export function runSetup(target: string, mode: SetupMode, options: { env: NodeJS
   if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target)) fail("unknown target", `use ${SETUP_TARGETS.join("|")}|all|console`);
   if (!["dry-run", "apply", "undo"].includes(mode)) fail("unsupported setup mode", "choose dry-run, apply or undo and rerun ares setup");
   const env = options.env, root = install(options.root ?? OWN_ROOT), desired: McpEntry = { command: "bun", args: ["--smol", join(root, "bin", "ares.js"), "mcp"] };
-  const home = absolute(env.HOME?.trim() || homedir(), "HOME");
+  const home = absolute(sessionHome(env), "HOME");
   const family = absolute(env.AGENTHUB_HOME?.trim() || join(home, ".agenthub"), "AGENTHUB_HOME");
   const receiptDir = join(family, "research", "setup");
   const targets = target === "all" ? SETUP_TARGETS.filter(name => name !== "agy") : [target as AgentSetupTarget];
   const paths = resolveHostPaths({ env, home, hosts: targets, redirectManagedProfiles: false,
-    ...(target === "agy" ? { scopes: ["project"], workspaceRoot: absolute(options.cwd ?? process.cwd(), "cwd") } : {}) });
+    ...(target === "agy" ? { scopes: ["project"], workspaceRoot: absolute(options.cwd ?? sessionCwd(), "cwd") } : {}) });
   const report: SetupReport = { mode, applied: false, root, entry: desired, actions: [], notes: target === "all" ? ["all covers user-level clients; run ares setup agy from its workspace separately"] : [] };
   const items = targets.map(host => {
     const format = HOSTS[host].format;
@@ -277,7 +277,7 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv, request
   }
   const pkg = record(JSON.parse(read(join(root, "package.json"), 65_536, false)!)), version = pkg.version;
   if (versioned && (typeof version !== "string" || version.length > 64 || !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+][0-9A-Za-z.+-]{1,40})?$/.test(version))) fail("release version cannot name a console registration", "use an agent-research root with a semantic package version: three 1..9-digit parts, optional -/+ suffix of 1..40 characters from 0-9A-Za-z.+-, and at most 64 characters total");
-  const family = absolute(env.AGENTHUB_HOME?.trim() || join(absolute(env.HOME?.trim() || homedir(), "HOME"), ".agenthub"), "AGENTHUB_HOME");
+  const family = absolute(env.AGENTHUB_HOME?.trim() || join(absolute(sessionHome(env), "HOME"), ".agenthub"), "AGENTHUB_HOME");
   const file = join(family, "console", "plugins", versioned ? `ares@${version}.json` : "ares.json");
   const receiptPath = join(family, "research", "setup", `console-${sha256(file).slice(0, 16)}.json`);
   const report: SetupReport = { mode, applied: false, root, entry: mcp, ...(mode === "undo" ? {} : { console: desired }), actions: [], notes: ["Registers only the ares console plugin; restart the console to load changed code."] };

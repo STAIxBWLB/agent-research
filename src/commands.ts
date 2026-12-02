@@ -1,3 +1,4 @@
+import { sessionEnv, sessionHome } from "./session.ts";
 import { AREV_INPUT_BYTES, convertArevReview, parseArevReceipt } from "./paper/arev-receipt.ts";
 import { attemptAttestationStatus, attemptEligible } from "./exp/attempts.ts";
 import { runnerBinding, setRunners } from "./exp/runner-attestation.ts";
@@ -10,7 +11,6 @@ import {harnessRoundBinding, readHarnessRounds, type HarnessRound, setHarnessRou
 import { readProvenance, compareLineage, attemptReuseView, type ProvenanceOptions, type ProvenancePage, type LineageComparison } from "./provenance.ts";
 import { validateAutonomyMode, validatePhase, PHASES, ACCEPT_ARTIFACTS, resolveAutonomy, type AcceptArtifact, type Autonomy } from "./autonomy.ts";
 import { copilotBinding, requireCopilotAccept } from "./copilot.ts";
-import { homedir } from "node:os";
 import { addStudy, removeStudy, readRegistry } from "./console/registry.ts";
 import { readWatchSnapshot, setWatch, runWatch, showWatch, recordWatchFailure, watchFailureClass, type WatchSnapshot } from "./lit/watch.ts";
 import { runSetup, type SetupMode } from "./setup.ts";
@@ -192,9 +192,9 @@ export async function retentionPrune(dirArg: string, options: { refs: RetainedRe
 
 export const harnessStreamSet = (dir: string, raw: unknown, ctx: Ctx) => withLock(dir, () => setHarnessStream(dir, raw, ctx.actor));
 export const harnessStreamShow = (dir: string) => readHarnessStream(dir);
-export const experienceSelect = (dir: string, raw: unknown, ctx: Pick<Ctx, "runner" | "now">, env: NodeJS.ProcessEnv = process.env) => selectExperience(dir, raw, {...ctx, env});
-export const experienceFreeze = (dir: string, raw: unknown, ctx: Ctx, env: NodeJS.ProcessEnv = process.env) => withLock(dir, lock => freezeExperience(dir, raw, ctx.actor, {...ctx, env, lock}));
-export const experienceCheck = (dir: string, round: string, identity: {model: string; runtime: string; toolsetSha256?: string}, ctx: Pick<Ctx, "runner" | "now">, env: NodeJS.ProcessEnv = process.env) => checkExperience(dir, round, identity, {...ctx, env});
+export const experienceSelect = (dir: string, raw: unknown, ctx: Pick<Ctx, "runner" | "now">, env: NodeJS.ProcessEnv = sessionEnv()) => selectExperience(dir, raw, {...ctx, env});
+export const experienceFreeze = (dir: string, raw: unknown, ctx: Ctx, env: NodeJS.ProcessEnv = sessionEnv()) => withLock(dir, lock => freezeExperience(dir, raw, ctx.actor, {...ctx, env, lock}));
+export const experienceCheck = (dir: string, round: string, identity: {model: string; runtime: string; toolsetSha256?: string}, ctx: Pick<Ctx, "runner" | "now">, env: NodeJS.ProcessEnv = sessionEnv()) => checkExperience(dir, round, identity, {...ctx, env});
 export const harnessSet = (dir: string, raw: unknown, ctx: Ctx) => withLock(dir, () => setHarnessRound(dir, raw, ctx.actor));
 export const harnessContrast = (dir: string, round: string, raw: unknown, ctx: Ctx) => withLock(dir, () => recordHarnessTransition(dir, round, "contrast", raw, ctx.actor));
 export const harnessCompose = (dir: string, round: string, raw: unknown, ctx: Ctx) => withLock(dir, () => recordHarnessTransition(dir, round, "composition", raw, ctx.actor));
@@ -369,7 +369,7 @@ export async function card(dirArg: string, id: string, raw: unknown, ctx: Ctx) {
 }
 
 /** Read-only without --confirm; with the current fingerprint, writes each card to its vault reference note. Needs the scope gate. */
-export async function cardExport(dirArg: string, ids: string[], options: { vault: string; confirm?: string; modelFamily?: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = process.env) {
+export async function cardExport(dirArg: string, ids: string[], options: { vault: string; confirm?: string; modelFamily?: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = sessionEnv()) {
   const { dir, study } = openStudy(dirArg);
   if (options.confirm === undefined) { const { payloads: _p, ...preview } = previewCardExport(dir, options.vault, ids, options.modelFamily); return { ...preview, wouldWrite: true }; }
   const client = createVaultClient(options.vault, dir, ctx.runner, env);
@@ -377,13 +377,13 @@ export async function cardExport(dirArg: string, ids: string[], options: { vault
 }
 /** Copies cards from vault reference notes for included, identifier-verified candidates; needs the scope gate and never changes verification, screening or other gates. */
 /** Read-only without --confirm; with the current fingerprint, creates missing vault reference notes (and, with --with-cards, adds own cards). Needs the screen gate. */
-export async function exportReferences(dirArg: string, ids: string[], options: { vault: string; withCards?: boolean; confirm?: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = process.env) {
+export async function exportReferences(dirArg: string, ids: string[], options: { vault: string; withCards?: boolean; confirm?: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = sessionEnv()) {
   const { dir, study } = openStudy(dirArg), withCards = options.withCards === true;
   const client = createVaultClient(options.vault, dir, ctx.runner, env, options.confirm === undefined ? undefined : exportDeadline());
   if (options.confirm === undefined) return previewRefExport(dir, options.vault, ids, withCards, client);
   return exportRefs(dir, options.vault, ids, withCards, options.confirm, ctx.actor, client, () => requireGate(dir, study, "screen", binder(dir)));
 }
-export async function cardImport(dirArg: string, ids: string[], options: { vault: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = process.env) {
+export async function cardImport(dirArg: string, ids: string[], options: { vault: string }, ctx: Pick<Ctx, "actor" | "runner">, env: NodeJS.ProcessEnv = sessionEnv()) {
   const { dir, study } = openStudy(dirArg), client = createVaultClient(options.vault, dir, ctx.runner, env);
   return importCards(dir, options.vault, ids, ctx.actor, client, () => requireGate(dir, study, "scope", binder(dir)));
 }
@@ -576,7 +576,7 @@ export async function planRun(dirArg: string, options: { parallel?: number; env?
         }
         case "paper.render": {
           // Fail closed: every renderer refusal is a failed step with its reason and no study write (#163).
-          try { const result = await paperRenderStep(dir, ctx, options.env ?? process.env); return { status: "done", output: { sha256: result.sha256 } }; }
+          try { const result = await paperRenderStep(dir, ctx, options.env ?? sessionEnv()); return { status: "done", output: { sha256: result.sha256 } }; }
           catch (error) { if (error instanceof StudyLockBusyError) throw error; return { status: "failed", reason: error instanceof Error ? error.message : "renderer failed; run ares renderer check" }; }
         }
         case "cite.check": { const value = cite(dir, resolve(dir, stepText(node, "draft"))); result = value; ok = value.ok; break; }
@@ -714,14 +714,14 @@ export const reviewShow = (dir: string) => reviewReadiness(dir);
 export const reviewChecklistShow = () => reviewChecklist();
 
 /** Preview is read-only; confirmed outward writes and receipts share the study lock. */
-export async function archive(dirArg: string, options: { confirm?: string }, ctx: Pick<Ctx, "actor" | "runner" | "now">, env: NodeJS.ProcessEnv = process.env, guard?: () => void, sourceOptions?: SkillCheckOptions): Promise<ArchivePreview | ArchiveResult> {
+export async function archive(dirArg: string, options: { confirm?: string }, ctx: Pick<Ctx, "actor" | "runner" | "now">, env: NodeJS.ProcessEnv = sessionEnv(), guard?: () => void, sourceOptions?: SkillCheckOptions): Promise<ArchivePreview | ArchiveResult> {
   const { dir } = openStudy(dirArg);
   if (options.confirm === undefined) return previewArchive(dir);
   return withLock(dir, lock => {guard?.(); return exportArchive(dir, options.confirm!, ctx.actor, ctx.runner, env, {...(sourceOptions ?? ctx), env: sourceOptions?.env ?? env, lock});});
 }
 
 /** The study cwd binds amem's project; search and optional intent brief never write study files. */
-export async function lessons(dirArg: string, options: LessonRankOptions & { for?: string }, ctx: Pick<Ctx, "runner" | "now"> = {}, env: NodeJS.ProcessEnv = process.env) {
+export async function lessons(dirArg: string, options: LessonRankOptions & { for?: string }, ctx: Pick<Ctx, "runner" | "now"> = {}, env: NodeJS.ProcessEnv = sessionEnv()) {
   const { dir, study } = openStudy(dirArg), now = ctx.now?.() ?? Date.now();
   rankLessons([], now, options);
   if (options.for !== undefined && (!options.for.trim() || options.for.includes("\0") || options.for.length > 1000)) throw new Error("lessons intent: blank, NUL or over 1000 characters; pass --for with nonblank intent text within that bound");
@@ -731,17 +731,17 @@ export async function lessons(dirArg: string, options: LessonRankOptions & { for
   return { lessons: ranked, ...(brief === undefined ? {} : { brief }) };
 }
 
-export const lessonPropose = (dir: string, raw: unknown, ctx: Ctx, env: NodeJS.ProcessEnv = process.env) => withLock(dir, lock => proposeLesson(dir, raw, ctx.actor, {...ctx, env, lock}));
+export const lessonPropose = (dir: string, raw: unknown, ctx: Ctx, env: NodeJS.ProcessEnv = sessionEnv()) => withLock(dir, lock => proposeLesson(dir, raw, ctx.actor, {...ctx, env, lock}));
 export const lessonList = (dir: string) => listLessonCandidates(dir);
-export const lessonCheck = (dir: string, name: string, ctx: Pick<Ctx, "runner" | "now"> = {}, env: NodeJS.ProcessEnv = process.env) => checkLesson(dir, name, {...ctx, env});
-export const lessonDecide = (dir: string, name: string, raw: unknown, ctx: Ctx, env: NodeJS.ProcessEnv = process.env) => withLock(dir, lock => decideLesson(dir, name, raw, ctx.actor, {...ctx, env, lock}));
-export async function skillPropose(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor" | "runner" | "now">, env: NodeJS.ProcessEnv = process.env) {
+export const lessonCheck = (dir: string, name: string, ctx: Pick<Ctx, "runner" | "now"> = {}, env: NodeJS.ProcessEnv = sessionEnv()) => checkLesson(dir, name, {...ctx, env});
+export const lessonDecide = (dir: string, name: string, raw: unknown, ctx: Ctx, env: NodeJS.ProcessEnv = sessionEnv()) => withLock(dir, lock => decideLesson(dir, name, raw, ctx.actor, {...ctx, env, lock}));
+export async function skillPropose(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor" | "runner" | "now">, env: NodeJS.ProcessEnv = sessionEnv()) {
   const { dir } = openStudy(dirArg); return withLock(dir, lock => proposeSkill(dir, raw, ctx.actor, {...ctx, env, lock}));
 }
-export async function skillDecide(dirArg: string, name: string, decision: string, reason: string, pr: string | undefined, ctx: Pick<Ctx, "actor" | "runner" | "now">, guard?: () => void, env: NodeJS.ProcessEnv = process.env) {
+export async function skillDecide(dirArg: string, name: string, decision: string, reason: string, pr: string | undefined, ctx: Pick<Ctx, "actor" | "runner" | "now">, guard?: () => void, env: NodeJS.ProcessEnv = sessionEnv()) {
   const { dir } = openStudy(dirArg); return withLock(dir, lock => { guard?.(); return decideSkill(dir, name, decision, reason, pr, ctx.actor, {...ctx, env, lock}); });
 }
-export const skillCheck = (dir: string, name: string, ctx: Pick<Ctx, "runner" | "now"> = {}, env: NodeJS.ProcessEnv = process.env) => checkSkill(dir, name, {...ctx, env});
+export const skillCheck = (dir: string, name: string, ctx: Pick<Ctx, "runner" | "now"> = {}, env: NodeJS.ProcessEnv = sessionEnv()) => checkSkill(dir, name, {...ctx, env});
 export const skillList = (dir: string) => listSkills(dir);
 
 export const setup = (target: string, mode: SetupMode, env: NodeJS.ProcessEnv, options: { cwd?: string; root?: string } = {}) => runSetup(target, mode, { ...options, env });
@@ -775,7 +775,7 @@ export function watchRunDetached(dirArg: string, ctx: Ctx, track?: (completion: 
   const report = (message: string) => {
     const tty = Boolean(process.stderr.isTTY);
     const columns = Math.min(streamWidth(tty, process.stderr.columns) ?? 80, 80);
-    console.error(renderError(fillMessage(message, { dir }), tty, colorFor({}, tty) === true, outputAscii({}, process.env), columns));
+    console.error(renderError(fillMessage(message, { dir }), tty, colorFor({}, tty) === true, outputAscii({}, sessionEnv()), columns));
   };
   let accept!: (value: WatchStarted) => void, reject!: (cause: unknown) => void, started = false;
   let terminate = () => {};
@@ -806,7 +806,7 @@ export function watchRunDetached(dirArg: string, ctx: Ctx, track?: (completion: 
 export const watchShow = (dir: string) => ({ ...showWatch(dir), newCandidates: list(dir, { status: "new", limit: 500 }) });
 
 function consoleHome(env: NodeJS.ProcessEnv): string {
-  return env.AGENTHUB_HOME?.trim() || join(env.HOME?.trim() || homedir(), ".agenthub");
+  return env.AGENTHUB_HOME?.trim() || join(sessionHome(env), ".agenthub");
 }
 export const consoleAdd = (dir: string, env: NodeJS.ProcessEnv) => addStudy(consoleHome(env), dir);
 export const consoleRemove = (dir: string, env: NodeJS.ProcessEnv) => removeStudy(consoleHome(env), dir);

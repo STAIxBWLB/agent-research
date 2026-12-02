@@ -23,7 +23,7 @@ const http = createHttp(process.env, async () => {
   process.stderr.write("SYNTHETIC_WAIT\\n");
   return await new Promise<Response>(() => {});
 });
-await runMcp(process.env, http);
+await runMcp(http);
 `);
   const child = spawn(process.execPath, [script], { cwd: home, env: { PATH: process.env.PATH, HOME: home, AGENTHUB_HOME: join(home, "family"), AGENTHUB_PEER_ID: "synthetic-shutdown" }, stdio: ["pipe", "pipe", "pipe"] });
   const admitted = deferred(), paused = deferred(), done = deferred<{ code: number | null; signal: NodeJS.Signals | null }>();

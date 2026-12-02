@@ -1,3 +1,4 @@
+import { sessionCwd, sessionEnv } from "./session.ts";
 import { validateAutonomy, validateAutonomyMode, resolveAutonomy, ACCEPT_ARTIFACTS, type Autonomy, type Phase, type AcceptArtifact } from "./autonomy.ts";
 export type { Autonomy } from "./autonomy.ts";
 import { hostname } from "node:os";
@@ -324,7 +325,7 @@ export function requireGate(dir: string, study: Study, gate: GateName, binder: B
 export interface PlanOwner { pid: number; host: string; startedAt: string; token: string }
 /** Kernel process start identity, rather than lock age, detects a reused PID. */
 export function processStart(pid: number): string | undefined {
-  const result = spawnSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: 2000, maxBuffer: 4096, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C" } });
+  const result = spawnSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: 2000, maxBuffer: 4096, cwd: sessionCwd(), env: { PATH: sessionEnv().PATH ?? "/usr/bin:/bin", LC_ALL: "C" } });
   if (result.status === 0 && result.stdout.trim()) return result.stdout.trim();
   return undefined;
 }

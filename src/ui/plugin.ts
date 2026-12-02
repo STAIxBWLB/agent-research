@@ -1,3 +1,4 @@
+import { sessionEnv } from "../session.ts";
 import { paperEventFor } from "../paper/document.ts";
 /** Console api1 contract subset; runtime imports stay within ares/Node/Bun. Real contract/conformance is test-only. */
 import { lstatSync, realpathSync, statSync } from "node:fs";
@@ -320,7 +321,7 @@ export function createPlugin(runtime: Runtime = {}) { return {
   async open(ctx: Context): Promise<Provider> {
     const assets = { js: readTextBounded(fileURLToPath(new URL("./panel.js", import.meta.url)), 262144), css: readTextBounded(fileURLToPath(new URL("./panel.css", import.meta.url)), 262144) };
     const seen = new Map<string, string>(), lastAt = new Map<string, string>(), targets = new Map<string, Args>();
-    const env = { ...(runtime.env ?? process.env), AGENTHUB_HOME: ctx.home };
+    const env = { ...(runtime.env ?? sessionEnv()), AGENTHUB_HOME: ctx.home };
     const http = createHttp(env, async () => { throw new Error("console actions do not perform network searches"); });
     return {
       assets,

@@ -20,9 +20,11 @@ const ares = (name = "agent-research", version = "fixture"): Options => {
 const avoided = new Set(["agent-research-handler-throw"]);
 async function replay(item: Case, options: Options): Promise<void> {
   const expected = avoided.has(item.id) ? { ...item, packageOutput: undefined } : item;
-  const [result] = await runTranscripts([expected], options);
-  expect(result, item.id).toBeDefined();
-  expect(result!.actual, item.id).toBe(result!.expected);
+  for (const transport of ["stdio", "socket"] as const) {
+    const [result] = await runTranscripts([expected], options, transport);
+    expect(result, `${item.id} on ${transport}`).toBeDefined();
+    expect(result!.actual, `${item.id} on ${transport}`).toBe(result!.expected);
+  }
 }
 
 test("core and stateless transcripts pass against the package fixture configuration", async () => {

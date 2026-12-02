@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Serve MCP over a same-user Unix socket with `ares mcp --listen SOCKET` and optional `--idle-exit-ms` (#242). The manifest declares `mcp.shared` and the forwarded environment allowlist `mcp.env`. Each connection uses its own cwd and environment. N-1 (0.7.0) serves stdio and lacks socket flags and these manifest fields. Study and ledger formats are unchanged.
+
 - Pin `@staix/mcp-stdio` to 1.2.1. Stateless `server/discover` and the `-32022` stateless version refusals now advertise only `2026-07-28`. The 0.7.0 package advertised its initialize-era revisions in those lists as well. Initialize-era negotiation and ares ERROR/LIMIT refusals keep their prior behavior. Ares continues to serve stdio without the package's optional skills or Unix socket features.
 ## [0.7.0] - 2026-12-02
 
