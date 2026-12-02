@@ -51,6 +51,7 @@ test("survey paper plan and both citation checks accept registered evidence besi
   expect(bib.entries).toBe(1);
   expect(readTextBounded(bib.path, 4096)).not.toContain(interview.key);
   expect((await run(["cite", "check", dir, draft, "--json"], {}, { http: ctx.http })).code).toBe(0);
+  expect(await mcp.handlers.ares_cite_check!({ study: dir, draft })).toMatchObject({ ok: true });
   writeFileSync(draft, intro + "## Results\n\nSee [@ev:unregistered].\n");
   expect(ops.paperCheck(dir).findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: "unknown-citation", message: expect.stringContaining("ares evidence add") })]));
   expect((await run(["cite", "check", dir, draft, "--json"], {}, { http: ctx.http })).code).toBe(1);
@@ -63,7 +64,7 @@ test("study export projects only survey keys and hashes without a paper build", 
   const bundle = join(tempDir(), "bundle");
   const exported = await exportBundle(dir, { bundle });
   const content = readTextBounded(join(bundle, "evidence.json"), 4096);
-  expect(JSON.parse(content)).toEqual({ v: 1, surveyEvidence: [interview, observation].map(({key, sha256}) => ({key, sha256})) });
+  expect(JSON.parse(content)).toEqual({ kind: "survey-evidence-only", surveyEvidence: [interview, observation].map(({key, sha256}) => ({key, sha256})) });
   expect(exported).toMatchObject({ files: { "evidence.json": sha256(content) } });
   const ledger = readTextBounded(join(bundle, "ledger.jsonl"), 4096);
   expect(ledger).toContain(interview.key);

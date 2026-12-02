@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve verbatim URL and DOI punctuation in generated BibTeX. Structural delimiters are percent-encoded. N-1 (0.7.0) can read the unchanged candidate data but regenerates DOI fields with its older TeX escaping and omits document-grade references.
+- An export with survey evidence and no paper build uses `kind: "survey-evidence-only"` instead of a paper-evidence version marker. Bundles with a build retain their existing envelope. N-1 (0.7.0) ignores the survey registry and regenerates the no-build evidence file as `null`.
+
 - Serve MCP over a same-user Unix socket with `ares mcp --listen SOCKET` and optional `--idle-exit-ms` (#242). The manifest declares `mcp.shared` and the forwarded environment allowlist `mcp.env`. Each connection uses its own cwd and environment. N-1 (0.7.0) serves stdio and lacks socket flags and these manifest fields. Study and ledger formats are unchanged.
 
 - Add a survey evidence registry with reserved `ev:` citations, declared grades per paper section and key/hash-only study exports (#225). N-1 (0.7.0) reads the study and v1 ledger envelope and ignores the additive registry and event. It has no evidence commands or tools and cannot resolve or route the new citation keys. No-registry bundles retain their previous shape.

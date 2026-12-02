@@ -10,7 +10,7 @@ import { checkPaper } from "../src/paper/check.ts";
 import { readLedger, readTextBounded, sha256 } from "../src/study.ts";
 import { fakeHttp, fixture, tempDir, type Route } from "./helpers.ts";
 
-const url = "https://documents.example.test/policy.pdf";
+const url = "https://documents.example.test/policy_~%20fixture.pdf";
 const declaration = { url, title: "Synthetic Policy", publisher: "Synthetic Agency", type: "techreport", issueDate: "2025-01-17" };
 const original = "%PDF-1.7\nsynthetic fixture";
 const pdf = (body: string): Route => ({ status: 200, body, headers: { "content-type": "application/pdf" } });
@@ -52,6 +52,7 @@ test("explicit approval puts an included document in BibTeX and permits plain pa
   expect(checkPaper(dir).ok).toBe(true);
   expect(ops.list(dir, {}).candidates[0]).toMatchObject({ verified: false, verificationGrade: "document" });
   expect(ops.flow(dir)).toMatchObject({ verified: 0, documentVerified: 1 });
+  expect(await ops.verify(dir, [], ctx)).toMatchObject({ final: 0 });
 });
 
 test("changed bytes retain the original pin and exclude the citation from bib and both checks", async () => {
@@ -107,4 +108,18 @@ test("static document transport refuses non-public addresses and unsafe declarat
   for (const invalid of ["http://example.test/policy.pdf", "https://user@example.test/policy.pdf", url + "?secret", url + "#fragment", "https://example.test:8443/policy.pdf"])
     await expect(ops.litDocumentAdd(dir, { ...declaration, url: invalid }, ctx)).rejects.toThrow("direct static file URL");
   expect(readLedger(dir)).toEqual(before);
+});
+
+test("a current document grade can back a dependency citation, but a changed pin cannot", async () => {
+  const { dir, id, routes, ctx, draft } = await setup();
+  await ops.gateDecide(dir, id, "approve", undefined, ctx);
+  await ops.bib(dir, ctx);
+  const key = loadCandidates(dir)[0]!.citekey!;
+  await ops.paperPlanSet(dir, { sections: [], dependencies: [{ id: "method", kind: "method", name: "Synthetic method", cites: [key] }] }, ctx);
+  writeFileSync(draft, `See [@${key}].\n`);
+  expect(checkPaper(dir).ok).toBe(true);
+  routes[0] = [url, pdf(original + "\nchanged")];
+  await ops.verify(dir, [id], ctx);
+  const findings = checkPaper(dir).findings;
+  expect(findings.map(row => row.code)).toContain("uncited-dependency");
 });

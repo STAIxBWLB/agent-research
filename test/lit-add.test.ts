@@ -55,3 +55,14 @@ test("invalid options and registry failures write neither a candidate nor a rece
   expect(loadCandidates(dir)).toEqual([]);
   expect(readLedger(dir)).toEqual(before);
 });
+
+test("arXiv DOI exact add uses the same candidate and registry as an arXiv ID", async () => {
+  const { dir, ctx, fake } = await study([["https://export.arxiv.org/", ok(fixture("arxiv-search.xml"))]]);
+  await ops.litAdd(dir, { arxiv: "2502.04321" }, ctx);
+  expect(await ops.litAdd(dir, { doi: "https://doi.org/10.48550/arXiv.2502.04321v2" }, ctx))
+    .toMatchObject({ id: "arxiv:2502.04321", kind: "arxiv", via: "arxiv", merged: 1 });
+  const candidates = loadCandidates(dir);
+  expect(candidates).toHaveLength(1);
+  expect(candidates[0]?.doi).toBeUndefined();
+  expect(fake.requested.every(request => request.url.startsWith("https://export.arxiv.org/"))).toBe(true);
+});

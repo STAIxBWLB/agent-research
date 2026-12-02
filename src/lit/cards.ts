@@ -182,7 +182,14 @@ export function cardWriteFiles(dir: string, id: string, text: string, reason?: s
   try { previous = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(prior); }
   catch { throw unreadableCard(id); }
   const previousSha256 = sha256(prior), entry = { at: new Date().toISOString(), sha256: previousSha256, reason, prior: previous };
-  const next = JSON.stringify([...history.slice(-7), entry]) + "\n";
+  const kept = [...history.slice(-7), entry];
+  let next = JSON.stringify(kept) + "\n";
+  while (Buffer.byteLength(next) > HISTORY_BYTES && kept.length > 1) {
+    kept.shift();
+    next = JSON.stringify(kept) + "\n";
+  }
+  if (Buffer.byteLength(next) > HISTORY_BYTES)
+    throw new Error("lit card: even the newest history entry exceeds 1 MiB; restore the prior card as bounded UTF-8 JSON and retry");
   files.unshift([historyFile, next, HISTORY_BYTES]);
   return { files, previousSha256 };
 }

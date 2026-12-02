@@ -67,3 +67,13 @@ test("HTTP date retries can recover and a delay beyond the cap skips without sle
   expect(limited.sources[0]).toMatchObject({ attempts: 1, state: "skipped", warning: "rate-limit" });
   expect(waits).toEqual([2000]);
 });
+
+test("source-less watch queries inherit scope defaults and malformed arXiv feeds omit HTTP 200", async () => {
+  const arxiv = "https://export.arxiv.org/api/query";
+  const routes = searchRoutes().map(([url, response]): [string, Route] => url.startsWith(arxiv) ? [url, ok("<feed>")] : [url, response]);
+  const { dir, ctx } = await study(routes);
+  await ops.scope(dir, { question: "Synthetic search", subquestions: ["Special query"], defaultSources: ["openalex"], subquestionSources: { "Special query": ["arxiv"] } }, ctx);
+  await ops.watchSet(dir, { v: 1, queries: [{ id: "generic", query: "Ordinary query" }, { id: "special", query: "Special query" }] }, ctx);
+  expect((await ops.watchRun(dir, ctx)).queries.map(row => row.sources.map(source => source.source))).toEqual([["openalex"], ["arxiv"]]);
+  expect((await ops.search(dir, "Special query", {}, ctx)).sources[0]).toMatchObject({ error: "export.arxiv.org: format" });
+});

@@ -1,6 +1,7 @@
 # Review
 
 - Compare the complete diff with the linked phase spec (child issue of #1) and its acceptance criteria.
+- Registered survey `ev:` keys may pass citation checks in survey mode. They stay outside BibTeX and cannot satisfy experiment dependencies or claim passages.
 - Important: a path that lets an unverified or excluded reference into `references.bib` or past `cite check`; a gate that stays approved after its bound content changed; a network failure reported as `exists: no`; an API key, request URL or response body written to disk or the ledger.
 - Important: unbounded reads (files, stdin, HTTP bodies), unknown fields or options accepted silently, a write that happens before validation, a lock left behind on failure.
 - Important: a failed or partly failed command records no gate approval; it keeps a receipt only for writes that actually landed, including a write an external command applied but reported as failed (exit code versus its structured result).

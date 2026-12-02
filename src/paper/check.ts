@@ -229,7 +229,7 @@ export function checkPaper(dirArg: string, doc: PaperDocument = "manuscript") {
   if (plan) for (const hit of paperPointFindings(dir, manuscript, masks.anchorHidden, masks.headingHidden, citationText, plan.plan)) findings.push({...hit, ...location(hit.start)});
   const claimPassages: ClaimPassageEvidence[] = [];
   if (plan) { const result = paperPassageFindings(dir, manuscript, masks.headingHidden, citationText, plan.plan, candidates); for (const hit of result.hits) findings.push({...hit, ...location(hit.start)}); claimPassages.push(...result.passages); }
-  if (plan) for (const hit of paperDependencyFindings(citationText, plan.plan, candidates, protocolMetrics)) findings.push({...hit, ...location(hit.start)});
+  if (plan) for (const hit of paperDependencyFindings(citationText, plan.plan, candidates, protocolMetrics, eligible)) findings.push({...hit, ...location(hit.start)});
   const figures = plan?.plan.figures === undefined ? undefined : inspectFigures(dir, plan.plan.figures, masks.images);
   if (figures) for (const hit of figures.findings) findings.push({ ...hit, ...location(hit.start) });
   let rendered = "", cursor = 0;
