@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional descriptive metric aggregation to `ares lineage compare` and `ares_lineage_compare` (#203). The CLI and MCP now report `aggregation.compatible` for independent attempts of one commit with distinct seeds, including in regular comparisons where aggregation is omitted. The distinct-seed rule reports `duplicate-seeds` in place of the previous same-seed rule's `different-seeds`. Mixed commits report `different-commits`.
+
 ## [0.8.0] - 2026-12-03
 
 ### N-1 compatibility with 0.7.0

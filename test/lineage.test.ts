@@ -42,18 +42,24 @@ test("attempt comparison preserves failed outcomes and retry family without inve
   expect(result).toEqual(compareLineage(f.dir, options)); expect(result).not.toHaveProperty("winner");
 });
 
-test("lineage aggregates only successful compatible attempts with distinct seeds", async () => {
-  const f = await provenanceFixture(), attempts = [f.ids.baselineAttempt, f.ids.finalWinnerAttempt];
+test("lineage aggregates only successful compatible attempts of one commit with distinct seeds", async () => {
+  const f = await provenanceFixture(), attempts = [f.ids.baselineAttempt, f.ids.finalBaselineAttempt];
   const plain = compareLineage(f.dir, {attempts});
   expect(plain.aggregation).toEqual({performed: false, available: false, compatible: true, reasons: []});
   const aggregate = compareLineage(f.dir, {attempts, aggregate: true});
   expect(aggregate.rows).toEqual(plain.rows);
   expect(aggregate.aggregation).toEqual({performed: true, available: true, compatible: true, reasons: [], metrics: {
-    score: {n: 2, mean: 12.5, sd: 2.5, min: 10, max: 15},
+    score: {n: 2, mean: 10.5, sd: 0.5, min: 10, max: 11},
   }});
   expect(aggregate).not.toHaveProperty("winner");
+  for (const aggregate of [false, true]) {
+    const mixed = compareLineage(f.dir, {attempts: [f.ids.baselineAttempt, f.ids.finalWinnerAttempt], aggregate});
+    expect(mixed.status).toBe("ok");
+    expect(mixed.rows).toHaveLength(2);
+    expect(mixed.aggregation).toEqual({performed: false, available: false, compatible: false, reasons: ["different-commits"]});
+  }
   const repeated = compareLineage(f.dir, {attempts: [f.ids.finalBaselineAttempt, f.ids.finalWinnerAttempt], aggregate: true});
-  expect(repeated.aggregation).toEqual({performed: false, available: false, compatible: false, reasons: ["duplicate-seeds"]});
+  expect(repeated.aggregation).toEqual({performed: false, available: false, compatible: false, reasons: ["different-commits", "duplicate-seeds"]});
 });
 
 test("candidate rows are the existing closed authority and keep every outcome", async () => {

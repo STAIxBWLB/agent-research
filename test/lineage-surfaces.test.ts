@@ -72,7 +72,7 @@ test("lineage surfaces reject partial roots and conflicting, empty or oversized 
 });
 
 test("lineage aggregate flag and MCP option return the same descriptive metrics", async () => {
-  const f = await provenanceFixture(), server = client(f), attempts = [f.ids.baselineAttempt, f.ids.finalWinnerAttempt];
+  const f = await provenanceFixture(), server = client(f), attempts = [f.ids.baselineAttempt, f.ids.finalBaselineAttempt];
   const expected = compareLineage(f.dir, {attempts, aggregate: true});
   const cli = await run(["lineage", "compare", f.dir, "--attempts", attempts.join(","), "--aggregate", "--json"], {}, {http: f.ctx.http});
   expect(cli.code).toBe(0);

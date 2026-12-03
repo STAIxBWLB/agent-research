@@ -679,6 +679,7 @@ export function compareLineage(dirArg: string, options: {attempts?: string[]; ca
     if (result.status !== "ok" || result.rows.some(row => row.state !== "available")) reasons.add("source-unavailable");
     if (values.some(value => value.status !== "succeeded")) reasons.add("non-successful-outcomes-retained");
     if (new Set(values.map(value => value.protocolHash)).size > 1) reasons.add("protocol-mismatch");
+    if (new Set(values.map(value => value.code.commit)).size > 1) reasons.add("different-commits");
     if (new Set(values.map(value => value.seed)).size < values.length) reasons.add("duplicate-seeds");
     if (values.some(value => value.retryOf !== null) || new Set(values.map(value => value.sampleGroup)).size < values.length) reasons.add("retries-or-repeated-samples-not-independent");
     if (new Set(values.map(value => canonical(value.metrics.map(metric => [metric.name, metric.unit]).sort()))).size > 1) reasons.add("incompatible-metrics");
