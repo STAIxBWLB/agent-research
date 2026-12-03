@@ -3,8 +3,12 @@ import type { RawCandidate } from "./candidates.ts";
 
 export type SourceName = "openalex" | "s2" | "arxiv";
 export const SOURCES: readonly SourceName[] = ["openalex", "s2", "arxiv"];
+/** Opt-in sources: never part of "all", scope defaults or watch queries. */
+export type SearchSource = SourceName | "kci";
+export const OPT_IN_SOURCES = ["kci"] as const;
+export const KCI_KEY_HELP = "KCI_API_KEY is not set; apply for a KCI Open API key at https://www.kci.go.kr (KCI Open API) and export KCI_API_KEY";
 export interface SearchOptions { limit: number; yearFrom?: number; yearTo?: number; retry?: { sleep(ms: number): Promise<void>; now(): number } }
-export interface SourceResult { source: SourceName; ok: boolean; records: RawCandidate[]; error?: string; attempts?: number; warning?: "rate-limit" | "source-failed" }
+export interface SourceResult { source: SearchSource; ok: boolean; records: RawCandidate[]; error?: string; attempts?: number; warning?: "rate-limit" | "source-failed" }
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v : undefined);
@@ -82,14 +86,47 @@ export function parseArxiv(xml: string): { total: number | undefined; entries: A
   return { total: totalText === undefined ? undefined : Number(totalText), entries, errors, complete };
 }
 
+/**
+ * Parse a KCI Open API articleSearch response (open.kci.go.kr/po/openapi/openApiSearch.kci). Bibliographic fields only:
+ * abstracts are never read. The KCI article id is kept only inside the landing URL; it is not a verification identifier.
+ * KCI reports failures as HTTP 200 with a resultMsg, which is thrown as a format error.
+ */
+export function parseKci(xml: string): { total: number | undefined; records: RawCandidate[] } {
+  if (!/<MetaData[\s>]/.test(xml) || !/<\/MetaData>\s*$/.test(xml)) throw new Error("kci: unexpected response");
+  const result = /<result>([\s\S]*?)<\/result>/.exec(xml)?.[1] ?? "";
+  const totalText = /<total>\s*(\d+)\s*</.exec(result)?.[1];
+  if (totalText === undefined && /<resultMsg>/.test(xml)) throw new Error("kci: query error");
+  const records: RawCandidate[] = [];
+  for (const m of xml.matchAll(/<record>([\s\S]*?)<\/record>/g)) {
+    const body = m[1]!;
+    const journal = /<journalInfo>([\s\S]*?)<\/journalInfo>/.exec(body)?.[1] ?? "";
+    const article = /<articleInfo(\s[^>]*)?>([\s\S]*?)<\/articleInfo>/.exec(body);
+    const attrs = article?.[1] ?? "", info = article?.[2] ?? "";
+    const titles = [...info.matchAll(/<article-title(\s[^>]*)?>([\s\S]*?)<\/article-title>/g)].map(t => ({ lang: /lang="([^"]*)"/.exec(t[1] ?? "")?.[1], text: xmlText(t[2]!) }));
+    const original = titles.find(t => t.lang === "original")?.text, english = titles.find(t => t.lang === "english")?.text;
+    const id = /article-id="(ART\d{6,12})"/.exec(attrs)?.[1];
+    const authors = [...info.matchAll(/<author(?:\s[^>]*)?>([\s\S]*?)<\/author>/g)].map(a => xmlText(a[1]!).replace(/\([^)]*\)\s*$/, "").trim()).filter(Boolean);
+    records.push({
+      source: "kci", title: original || english || titles[0]?.text || "", authors, year: int(tag(journal, "pub-year")), venue: tag(journal, "journal-name"),
+      doi: tag(info, "doi"), ...(id ? { url: `https://www.kci.go.kr/kciportal/ci/sereArticleSearch/ciSereArtiView.kci?sereArticleSearchBean.artiId=${id}` } : {}),
+    });
+  }
+  return { total: totalText === undefined ? undefined : Number(totalText), records };
+}
+
 function terms(query: string): string[] { return query.split(/\s+/).map(t => t.replace(/[^\p{L}\p{N}-]/gu, "")).filter(Boolean).slice(0, 20); }
 
-export function sourceUrl(source: SourceName, query: string, options: SearchOptions, env: NodeJS.ProcessEnv): string {
+export function sourceUrl(source: SearchSource, query: string, options: SearchOptions, env: NodeJS.ProcessEnv): string {
   const q = encodeURIComponent(query);
   if (source === "openalex") {
     const filters = [options.yearFrom ? `from_publication_date:${options.yearFrom}-01-01` : "", options.yearTo ? `to_publication_date:${options.yearTo}-12-31` : ""].filter(Boolean);
     const key = env.OPENALEX_API_KEY?.trim();
     return `https://api.openalex.org/works?search=${q}&per-page=${options.limit}${filters.length ? `&filter=${filters.join(",")}` : ""}${key ? `&api_key=${encodeURIComponent(key)}` : ""}`;
+  }
+  if (source === "kci") {
+    const key = env.KCI_API_KEY?.trim() ?? "";
+    const dates = `${options.yearFrom ? `&dateFrom=${options.yearFrom}01` : ""}${options.yearTo ? `&dateTo=${options.yearTo}12` : ""}`;
+    return `https://open.kci.go.kr/po/openapi/openApiSearch.kci?apiCode=articleSearch&key=${encodeURIComponent(key)}&title=${q}&displayCount=${options.limit}${dates}`;
   }
   if (source === "s2") {
     const years = options.yearFrom || options.yearTo ? `&year=${options.yearFrom ?? ""}-${options.yearTo ?? ""}` : "";
@@ -100,7 +137,7 @@ export function sourceUrl(source: SourceName, query: string, options: SearchOpti
   return `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(parts.join(" AND "))}&max_results=${options.limit}`;
 }
 
-const SEARCH_HOST: Record<SourceName, string> = { openalex: "api.openalex.org", s2: "api.semanticscholar.org", arxiv: "export.arxiv.org" };
+const SEARCH_HOST: Record<SearchSource, string> = { kci: "open.kci.go.kr", openalex: "api.openalex.org", s2: "api.semanticscholar.org", arxiv: "export.arxiv.org" };
 function retryDelay(header: string | undefined, now: number, fallback: number): number {
   const value = header?.trim() ?? "";
   if (/^\d+$/.test(value)) return Math.max(fallback, Number(value) * 1000);
@@ -112,7 +149,8 @@ function retryDelay(header: string | undefined, now: number, fallback: number): 
 }
 
 /** Search one source. Ad hoc calls opt into bounded 429 retries; watch calls keep one attempt. */
-export async function searchSource(http: Http, source: SourceName, query: string, options: SearchOptions): Promise<SourceResult> {
+export async function searchSource(http: Http, source: SearchSource, query: string, options: SearchOptions): Promise<SourceResult> {
+  if (source === "kci" && !http.env.KCI_API_KEY?.trim()) throw new Error(KCI_KEY_HELP);
   const url = sourceUrl(source, query, options, http.env);
   const retry = options.retry;
   const request = async (): Promise<RawCandidate[]> => {
@@ -128,6 +166,12 @@ export async function searchSource(http: Http, source: SourceName, query: string
         throw new Error("arxiv: incomplete response");
       }
       return feed?.entries ?? [];
+    }
+    if (source === "kci") {
+      const result = await http.text(url);
+      if (result.body === undefined) return [];
+      try { return parseKci(result.body).records; }
+      catch { if (retry) throw new HttpError("format", SEARCH_HOST.kci); throw new Error("kci: unexpected response"); }
     }
     const key = http.env.S2_API_KEY?.trim();
     const result = await http.json(url, source === "s2" && key ? { "x-api-key": key } : {});

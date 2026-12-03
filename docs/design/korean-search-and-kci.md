@@ -1,6 +1,6 @@
 # Korean queries and an optional KCI source
 
-Refs #228. Investigation note, 2026-12-02. No code change. The source decision belongs to the owner.
+Refs #228. Investigation note, 2026-12-02; owner decision and implementation 2026-12-03 (see Decision below).
 
 ## OpenAlex Korean queries
 
@@ -52,7 +52,11 @@ Write Korean queries as short space-separated nouns, split compounds (데이터 
 
 The project rule is that "verified" means identifier existence plus title and year match. A KCI record with a DOI can be verified through Crossref as today. A KCI-only record (no DOI) would need KCI itself as the resolver, which is a new verification path keyed to a credential the user must hold. That path must stay off by default and must never mark a record verified from the search response alone.
 
-## Recommendation: defer
+## Decision (2026-12-03)
+
+The owner accepted the terms risk and chose DOI-only verification. `--source kci` is implemented as an opt-in source on the KCI Open API articleSearch endpoint (`https://open.kci.go.kr/po/openapi/openApiSearch.kci?apiCode=articleSearch`), keyed by `KCI_API_KEY`. Abstracts are not stored; the KCI article id is kept only in the landing URL and never verifies a record.
+
+## Original recommendation: defer
 
 Defer adding `--source kci` until the owner decides two points:
 

@@ -67,7 +67,7 @@ Generated BibTeX emits `doi` and `url` verbatim for biblatex/biber or a style th
 
 Tag include decisions with `ares lit screen <dir> <id>... --include --sq SQ1,SQ2`. IDs follow the scope's subquestion order. Supplied tags replace the candidate's tags, an include without tags preserves them, and an exclusion clears them. Tags stay bound to the text they were assigned to. `ares lit flow <dir> --by sq --json` groups included, verified and card counts by current subquestion and includes an untagged bucket. A paper tagged to two questions counts in both rows and only once in the totals. `ares gate list` shows the screen precheck for included papers with missing verification or missing or unreadable cards, up to 100 IDs per list plus full counts. The precheck is informational. The JSON candidate list shows active tags in `sq` and stale tags in `staleSq`.
 
-When `--source` is omitted, `lit search` uses the exact subquestion's `subquestionSources` entry, then scope `defaultSources`, then all sources. Each configured list has one to three unique values from `openalex`, `s2` and `arxiv`. Scope setup warns when Semantic Scholar is configured without `S2_API_KEY`. A source that responds with HTTP 429 gets up to two retries with bounded waits. A `Retry-After` beyond 2.5 seconds skips that retry. Search results and the ledger report attempted and skipped sources, and `lit queries` includes per-source return and skip counts.
+When `--source` is omitted, `lit search` uses the exact subquestion's `subquestionSources` entry, then scope `defaultSources`, then all sources. Each configured list has one to three unique values from `openalex`, `s2` and `arxiv`. Scope setup warns when Semantic Scholar is configured without `S2_API_KEY`. `--source kci` searches the Korea Citation Index Open API (articleSearch) and is opt-in only: it is never part of `all`, scope sources or watch queries, and without `KCI_API_KEY` the search refuses and names the variable. KCI records keep title, authors, year, journal, DOI and a KCI landing URL, never abstracts. A KCI article id is not a verification identifier: a KCI record verifies only through its DOI, so a record without a DOI stays unverified and cannot enter `references.bib`. A source that responds with HTTP 429 gets up to two retries with bounded waits. A `Retry-After` beyond 2.5 seconds skips that retry. Search results and the ledger report attempted and skipped sources, and `lit queries` includes per-source return and skip counts.
 
 Use `ares lit add <dir> --doi DOI`, `--arxiv ID` or `--isbn ISBN` to add one exact candidate without a free-text search. DOI and arXiv use their verification lookups, and ISBN uses Open Library. An equivalent ISBN-10 or ISBN-13 points to the same candidate. Re-adding an identifier preserves screening and its existing ID. New candidates start unscreened and unverified. An ISBN alone is an intake identifier, while verification still requires a DOI or arXiv ID.
 
@@ -923,7 +923,7 @@ ares attempt reconcile <dir> [--json]
 ares attempt logs <dir> <id> [--stage candidate|evaluator] [--candidate-stage NAME] [--stream stdout|stderr] [--tail BYTES] [--json]
 ares lit document add <dir> --file PATH|- [--json]
 ares lit add <dir> [ --doi DOI | --arxiv ID | --isbn ISBN ] [--json]
-ares lit search <dir> <query> [--source openalex|s2|arxiv|all] [--limit 1..50] [--year-from YYYY] [--intent lexical|semantic|background] [--json]
+ares lit search <dir> <query> [--source openalex|s2|arxiv|kci|all] [--limit 1..50] [--year-from YYYY] [--intent lexical|semantic|background] [--json]
 ares lit queries <dir> [--json]
 ares lit flow <dir> [--by sq] [--markdown] [--json]
 ares lit list <dir> [--status new|included|excluded] [--limit 1..500] [--json]
@@ -984,6 +984,7 @@ The private scope/card/candidate storage and evaluator metrics object are not fa
 | --- | --- |
 | `OPENALEX_API_KEY` | OpenAlex key (without it, requests share a small daily budget per IP) |
 | `S2_API_KEY` | Semantic Scholar key (without it, searches are often rate limited) |
+| `KCI_API_KEY` | KCI Open API key, required for `--source kci` (apply at kci.go.kr, KCI Open API) |
 | `ARES_CONTACT_EMAIL` | contact address added to the User-Agent |
 
 Keys are sent with requests only; they are never written to the study.
