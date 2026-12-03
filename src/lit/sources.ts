@@ -86,6 +86,10 @@ export function parseArxiv(xml: string): { total: number | undefined; entries: A
   return { total: totalText === undefined ? undefined : Number(totalText), entries, errors, complete };
 }
 
+/** KCI reported a refusal (HTTP 200 with resultMsg): bad key, quota or parameter. The message text is never kept. */
+export class KciRejected extends Error {
+  constructor() { super("open.kci.go.kr: rejected; check that KCI_API_KEY is registered for articleSearch and within its quota, then retry ares lit search <dir> <query> --source kci"); }
+}
 /**
  * Parse a KCI Open API articleSearch response (open.kci.go.kr/po/openapi/openApiSearch.kci). Bibliographic fields only:
  * abstracts are never read. The KCI article id is kept only inside the landing URL; it is not a verification identifier.
@@ -95,7 +99,7 @@ export function parseKci(xml: string): { total: number | undefined; records: Raw
   if (!/<MetaData[\s>]/.test(xml) || !/<\/MetaData>\s*$/.test(xml)) throw new Error("kci: unexpected response");
   const result = /<result>([\s\S]*?)<\/result>/.exec(xml)?.[1] ?? "";
   const totalText = /<total>\s*(\d+)\s*</.exec(result)?.[1];
-  if (totalText === undefined && /<resultMsg>/.test(xml)) throw new Error("kci: query error");
+  if (totalText === undefined && /<resultMsg>/.test(xml)) throw new KciRejected();
   const records: RawCandidate[] = [];
   for (const m of xml.matchAll(/<record>([\s\S]*?)<\/record>/g)) {
     const body = m[1]!;
@@ -171,7 +175,7 @@ export async function searchSource(http: Http, source: SearchSource, query: stri
       const result = await http.text(url);
       if (result.body === undefined) return [];
       try { return parseKci(result.body).records; }
-      catch { if (retry) throw new HttpError("format", SEARCH_HOST.kci); throw new Error("kci: unexpected response"); }
+      catch (error) { if (error instanceof KciRejected) throw error; if (retry) throw new HttpError("format", SEARCH_HOST.kci); throw new Error("kci: unexpected response"); }
     }
     const key = http.env.S2_API_KEY?.trim();
     const result = await http.json(url, source === "s2" && key ? { "x-api-key": key } : {});
@@ -186,7 +190,7 @@ export async function searchSource(http: Http, source: SearchSource, query: stri
         const delay = retryDelay(error.retryAfter, retry.now(), attempts * 1000);
         if (delay <= 2500) { await retry.sleep(delay); continue; }
       }
-      const message = error instanceof HttpError ? error.message
+      const message = error instanceof HttpError || error instanceof KciRejected ? error.message
         : retry ? `${SEARCH_HOST[source]}: format` : error instanceof Error ? error.message.slice(0, 200) : "failed";
       return { source, ok: false, records: [], error: message, ...(retry ? { attempts, warning: rate ? "rate-limit" : "source-failed" } : {}) };
     }

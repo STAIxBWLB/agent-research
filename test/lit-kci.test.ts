@@ -43,7 +43,7 @@ test("parseKci reads bibliographic fields, prefers the original title and never 
   expect(records[1]).toMatchObject({ title: "English Only & Synthetic", year: 2019 });
   expect(records[1]!.doi).toBeUndefined();
   expect(() => parseKci("<html>nope</html>")).toThrow("kci");
-  expect(() => parseKci("<MetaData><outputData><result><resultMsg>error</resultMsg></result></outputData></MetaData>")).toThrow("kci");
+  expect(() => parseKci("<MetaData><outputData><result><resultMsg>error</resultMsg></result></outputData></MetaData>")).toThrow("rejected");
 });
 
 test("--source kci stores bibliographic candidates; no key, URL or body reaches the study; KCI-only records stay unverified", async () => {
@@ -83,5 +83,11 @@ test("KCI 429 retries then skips with a warning naming host and status only", as
   expect(JSON.stringify(readLedger(dir))).not.toContain(KEY);
   const bad = await study([[KCI, { status: 200, body: "<MetaData><outputData><result><resultMsg>등록되지 않은 서비스</resultMsg></result></outputData></MetaData>" }]]);
   const failed = await ops.search(bad.dir, "q", { source: "kci" }, bad.ctx);
-  expect(failed.sources).toMatchObject([{ source: "kci", state: "skipped", warning: "source-failed", error: "open.kci.go.kr: format" }]);
+  const rejected = failed.sources[0]!;
+  expect(rejected).toMatchObject({ source: "kci", state: "skipped", warning: "source-failed" });
+  expect(rejected.error).toStartWith("open.kci.go.kr: rejected; check that KCI_API_KEY");
+  expect(rejected.error).not.toContain("등록되지");
+  const malformed = await study([[KCI, { status: 200, body: "<MetaData><outputData>" }]]);
+  const broken = await ops.search(malformed.dir, "q", { source: "kci" }, malformed.ctx);
+  expect(broken.sources).toMatchObject([{ source: "kci", state: "skipped", warning: "source-failed", error: "open.kci.go.kr: format" }]);
 });
