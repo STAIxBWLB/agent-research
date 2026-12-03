@@ -124,6 +124,8 @@ export const GLOBAL_HELP_FLAGS = {
 } as const;
 
 export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  "--aggregate": "Summarize compatible independent samples",
+  "--bootstrap-seed": "Use a fixed unsigned 32-bit resampling seed",
   "--arxiv": "Resolve an exact arXiv identifier",
   "--doi": "Resolve an exact DOI",
   "--isbn": "Resolve an exact ISBN",
