@@ -302,7 +302,7 @@ function renderView(report: Report, command: string, result: unknown, context: O
       report.bullet("fail", [row.location, row.text].map(text).filter(Boolean).join(": "));
       report.note(`Resolve ${text(row.reviewId)}/${text(row.findingId)} with the reason for the repair`);
     }
-    report.section("Reviews").kv([["Ready", value.ready], ["Reviews", array(value.reviews).length], ["Model families", array(value.families).join(", ")]]);
+    report.section("Reviews").kv([["Ready", value.ready], ["Reviews", array(value.reviews).length], ["Model families", array(value.families).join(", ")], ["Runner-recorded families", array(value.attestedFamilies).join(", ")], ["Self-reported families", array(value.selfReportedFamilies).join(", ")]]);
     // Shown side by side for a person to compare; ares matches and marks nothing.
     const readbacks = array(value.readbacks).map(record).flatMap(row => array(row.claims).map(claim => [`${text(row.reviewer)} (${text(row.modelFamily)})`, text(claim)]));
     if (readbacks.length) report.section("Read-backs", String(readbacks.length)).table(["Reviewer", "Claim"], readbacks, 1, { columnCaps: [24, null], clip: true });
@@ -441,7 +441,7 @@ const HELP_GROUPS = [
   ["Experiments", "protocol", "executor", "runners", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage", "dataset"],
   ["Harness and experience", "harness", "experience"],
   ["Memory", "archive", "lesson", "lessons", "skill"],
-  ["Paper and review", "paper", "renderer", "review", "cite", "evidence"],
+  ["Paper and review", "paper", "renderer", "review", "rubric", "judge", "cite", "evidence"],
   ["Integration", "setup", "console", "manifest", "mcp"],
 ] as const;
 

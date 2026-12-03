@@ -40,7 +40,7 @@ test("AC1 and AC3: arev maps the same review, retains provenance, and shares rea
     finding, { ...finding, id: "bugs:clarity", severity: "nit", kind: "wording" },
   ])), "--sidecar", json(sidecar), "--json"], {});
   expect(imported.code).toBe(0);
-  const { id, arev, ...report } = JSON.parse(imported.text);
+  const { id, arev, familyAttestation, ...report } = JSON.parse(imported.text);
   const manual = { v: 1, reviewer: { id: "reviewer-a", modelFamily: "synthetic-a" }, buildSha256: hash, checklist,
     findings: [
       { id: "bugs-claim", kind: "unsupported-claim", location: "point:result", text: finding.text, blocking: true },
@@ -50,7 +50,8 @@ test("AC1 and AC3: arev maps the same review, retains provenance, and shares rea
   };
   expect(report).toEqual(manual);
   expect(arev).toEqual(provenance);
-  expect(readLedger(dir).at(-1)?.data).toEqual({ id, review: manual, arev: provenance });
+  expect(familyAttestation).toBe("self-reported");
+  expect(readLedger(dir).at(-1)?.data).toEqual({ id, review: manual, familyAttestation: "self-reported", arev: provenance });
   expect(ops.reviewShow(dir).reviews[0]?.arev).toEqual(provenance);
   expect(ops.reviewShow(dir).unmet.map(item => item.code)).toContain("model-families");
   await ops.reviewAdd(dir, { ...manual, reviewer: { id: "reviewer-b", modelFamily: "synthetic-b" }, findings: [] }, ctx);

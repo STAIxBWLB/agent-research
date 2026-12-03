@@ -67,7 +67,8 @@ test("AC3: existing reports and studies without the setting read unchanged", asy
   const added = await ops.reviewAdd(dir, report(dir, "a"), ctx);
   const stored = readLedger(dir).filter(e => e.type === "review.added").at(-1)!;
   expect(Object.keys((stored.data.review as { checklist: object }).checklist)).toEqual(["negativeResults", "denominators", "limitations", "reproducibility"]);
-  const { id: _id, ...stored_report } = added;
+  const { id: _id, familyAttestation, ...stored_report } = added;
+  expect(familyAttestation).toBe("self-reported");
   expect(foldReviews(readLedger(dir))[0]!.report).toEqual(stored_report);
   const shown = ops.reviewShow(dir);
   expect(shown.surveyChecklist).toBe("off"); expect(shown.surveyAnswers).toEqual([]);
