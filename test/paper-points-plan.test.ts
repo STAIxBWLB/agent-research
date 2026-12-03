@@ -73,7 +73,7 @@ test("evidence only accepts bounded card/attempt addresses and needs a source-ow
   let count = 0; validatePaperPlan(repeated, candidates, () => { count++; return { resolved: true }; }); expect(count).toBe(1);
 });
 
-test("strict set/read/show resolve evidence while check snapshots bypass only resolution", async () => {
+test("strict set/read/show resolve references while check snapshots validate structure", async () => {
   const f = setup(); await withLock(f.dir, () => setPaperPlan(f.dir, raw(), actor));
   const saved = bytes(f.file), beforeLedger = ledger(f.dir);
   const value = { v: 2, sections: [{ ...raw().sections[0]!, points: [{ ...point(), evidence: ["card:missing-paper"] }] }] };
@@ -87,7 +87,8 @@ test("strict set/read/show resolve evidence while check snapshots bypass only re
   value.sections[0]!.points[0]!.evidence = ["card:missing-paper"]; value.sections[0]!.points[0]!.requires = ["outside"]; writeAtomic(f.file, JSON.stringify(value), PAPER_PLAN_BYTES);
   expect(() => readPaperPlanCheckSnapshot(f.dir)).toThrow("outside its section");
   value.sections[0]!.points[0]!.requires = [KEY]; writeAtomic(f.file, JSON.stringify(value), PAPER_PLAN_BYTES); f.candidates[0]!.year = 2025; saveCandidates(f.dir, f.candidates);
-  expect(() => readPaperPlanCheckSnapshot(f.dir)).toThrow("verification is stale");
+  expect(readPaperPlanCheckSnapshot(f.dir)?.plan.sections[0]?.cites).toEqual([KEY]);
+  expect(() => readPaperPlanSnapshot(f.dir)).toThrow("verification is stale");
 });
 
 test("stored versions remain consistent, known v2 can intentionally clear points and future bytes remain protected", async () => {
