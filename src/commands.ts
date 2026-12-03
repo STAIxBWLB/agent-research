@@ -25,10 +25,10 @@ import { checkRenderer, runRenderStep, setRenderer, showRenderer } from "./paper
 import { checkPaper } from "./paper/check.ts";
 import { setPaperPlan, showPaperPlan } from "./paper/plan.ts";
 import { addAblation, showAblate, closeAblate } from "./exp/ablate.ts";
-import { setFinalSeeds, finalGateBinding, requireFinalInputs, closeFinal, showPosthoc } from "./exp/final.ts";
+import { setFinalSeeds, finalGateBinding, requireFinalInputs, closeFinal, readClosedFinal, showPosthoc } from "./exp/final.ts";
 import { addIdea, decideIdea, setCategories } from "./exp/ideas.ts";
 import { ideaReport as foldIdeaReport } from "./exp/idea-report.ts";
-import { showInvestigation, closeInvestigation } from "./exp/investigate.ts";
+import { showInvestigation, closeInvestigation, readClosedInvestigation } from "./exp/investigate.ts";
 import { isInvestigationRun } from "./exp/reuse-runtime.ts";
 import { calibrateSelection, type CalibrationOptions } from "./exp/calibrate.ts";
 import { readSelection, setSelection } from "./exp/selection.ts";
@@ -706,16 +706,18 @@ export async function planRun(dirArg: string, options: { parallel?: number; env?
         case "lit.verify": result = await verify(dir, (node.args.ids as string[] | undefined) ?? [], ctx); break;
         case "lit.bib": result = await bib(dir, ctx); break;
         case "investigate.close": {
-          const result = await investigateClose(dir, ctx);
-          return { status: "done", output: { sha256: sha256(JSON.stringify(result, null, 2) + "\n"), winner: result.winner } };
+          await investigateClose(dir, ctx);
+          const { result, sha256 } = readClosedInvestigation(dir);
+          return { status: "done", output: { sha256, winner: result.winner } };
         }
         case "ablate.close": {
           const result = await ablateClose(dir, ctx);
           return { status: "done", output: { sha256: sha256(JSON.stringify(result, null, 2) + "\n"), status: "closed" } };
         }
         case "final.close": {
-          const result = await finalClose(dir, ctx);
-          return { status: "done", output: { sha256: sha256(JSON.stringify(result, null, 2) + "\n"), status: result.status } };
+          await finalClose(dir, ctx);
+          const { result, sha256 } = readClosedFinal(dir);
+          return { status: "done", output: { sha256, status: result.status } };
         }
         case "paper.build": {
           const result = await paperBuild(dir, ctx);
@@ -766,10 +768,10 @@ export async function ideaCategories(dirArg: string, raw: unknown, ctx: Pick<Ctx
 }
 /** Read-only and advisory: no lock, no write, no gate. */
 export const ideaReport = (dir: string, options: { run?: string; window?: number } = {}) => foldIdeaReport(dir, options);
-export const investigateShow = (dir: string) => showInvestigation(dir);
-export async function investigateClose(dirArg: string, ctx: Pick<Ctx, "actor">) {
+export const investigateShow = (dir: string, bootstrapSeed?: number) => showInvestigation(dir, bootstrapSeed);
+export async function investigateClose(dirArg: string, ctx: Pick<Ctx, "actor">, bootstrapSeed?: number) {
   const { dir, study } = openStudy(dirArg); requireExperiment(study);
-  return withLock(dir, () => closeInvestigation(dir, ctx.actor));
+  return withLock(dir, () => closeInvestigation(dir, ctx.actor, bootstrapSeed));
 }
 
 
@@ -809,9 +811,9 @@ export async function ablateClose(dirArg: string, ctx: Pick<Ctx, "actor">) {
 }
 
 
-export async function finalClose(dirArg: string, ctx: Pick<Ctx, "actor">) {
+export async function finalClose(dirArg: string, ctx: Pick<Ctx, "actor">, bootstrapSeed?: number) {
   const { dir, study } = openStudy(dirArg); requireExperiment(study);
-  return withLock(dir, () => closeFinal(dir, ctx.actor));
+  return withLock(dir, () => closeFinal(dir, ctx.actor, bootstrapSeed));
 }
 
 export const posthocShow = (dir: string) => showPosthoc(dir);
@@ -979,7 +981,7 @@ export const consoleAdd = (dir: string, env: NodeJS.ProcessEnv) => addStudy(cons
 export const consoleRemove = (dir: string, env: NodeJS.ProcessEnv) => removeStudy(consoleHome(env), dir);
 export const consoleList = (env: NodeJS.ProcessEnv) => readRegistry(consoleHome(env));
 
-/** Local source-derived reads; comparison adds no verdict, winner or result authority. */
+/** Local source-derived reads. Optional comparison summaries are descriptive. */
 export function lineageShow(dir: string, options: ProvenanceOptions = {}): ProvenancePage {
   return readProvenance(dir, options);
 }

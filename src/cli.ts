@@ -73,6 +73,13 @@ function seed(value: string | undefined): number | undefined {
   if (!/^-?\d{1,10}$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < -2_147_483_648 || Number(value) > 2_147_483_647) throw new UsageError("--seed: invalid integer; use a declared protocol seed in -2147483648..2147483647");
   return Number(value);
 }
+function bootstrapSeed(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d{1,10}$/.test(value) || Number(value) > 0xffffffff) {
+    throw new UsageError("--bootstrap-seed: invalid integer; pass a decimal integer from 0 through 4294967295");
+  }
+  return Number(value);
+}
 async function readInput(path: string, io: Io): Promise<unknown> {
   let text: string;
   if (path === "-") {
@@ -157,7 +164,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
         if (values.length < 1 || values.length > 8 || values.some(item => !item.trim())) throw new UsageError("lineage compare: selection needs 1..8 nonblank ids; pass a comma-separated --attempts or --candidates list");
         return values;
       };
-      result = ops.lineageCompare(positional[0]!, { ...(attempts === undefined ? {} : { attempts: list(attempts) }), ...(candidates === undefined ? {} : { candidates: list(candidates) }) }); break;
+      result = ops.lineageCompare(positional[0]!, { ...(attempts === undefined ? {} : { attempts: list(attempts) }), ...(candidates === undefined ? {} : { candidates: list(candidates) }), aggregate: flags["--aggregate"] === true }); break;
     }
     case "console add": count(spec, positional, 1); result = ops.consoleAdd(positional[0]!, env); break;
     case "console remove": count(spec, positional, 1); result = ops.consoleRemove(positional[0]!, env); break;
@@ -279,8 +286,8 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       if (window !== undefined && (window < 1 || window > 1000)) throw new UsageError("--window: integer in 1..1000 required");
       result = ops.ideaReport(positional[0]!, { ...(runArg !== undefined ? { run: runArg } : {}), ...(window !== undefined ? { window } : {}) }); break;
     }
-    case "investigate show": count(spec, positional, 1); result = ops.investigateShow(positional[0]!); break;
-    case "investigate close": count(spec, positional, 1); result = await ops.investigateClose(positional[0]!, ctx); break;
+    case "investigate show": count(spec, positional, 1); result = ops.investigateShow(positional[0]!, bootstrapSeed(str("--bootstrap-seed"))); break;
+    case "investigate close": count(spec, positional, 1); result = await ops.investigateClose(positional[0]!, ctx, bootstrapSeed(str("--bootstrap-seed"))); break;
     case "ablate add": {
       count(spec, positional, 1); const file = str("--file");
       if (file === undefined) throw new UsageError("ablate add: input missing; pass --file PATH or --file - for JSON");
@@ -289,7 +296,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "ablate show": count(spec, positional, 1); result = ops.ablateShow(positional[0]!); break;
     case "ablate close": count(spec, positional, 1); result = await ops.ablateClose(positional[0]!, ctx); break;
     case "posthoc show": count(spec, positional, 1); result = ops.posthocShow(positional[0]!); break;
-    case "final close": count(spec, positional, 1); result = await ops.finalClose(positional[0]!, ctx); break;
+    case "final close": count(spec, positional, 1); result = await ops.finalClose(positional[0]!, ctx, bootstrapSeed(str("--bootstrap-seed"))); break;
     case "final seeds": {
       count(spec, positional, 1); const file = str("--file");
       if (file === undefined) throw new UsageError("final seeds: input missing; pass --file PATH or --file - for JSON");

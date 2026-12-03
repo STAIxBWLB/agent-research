@@ -27,7 +27,7 @@ test("typed roots bind deterministic cursors and cannot cross study identity", a
 });
 
 test("attempt comparison preserves failed outcomes and retry family without inventing arithmetic", async () => {
-  const f = await provenanceFixture(), options = {attempts: [f.ids.interruptedAttempt, f.ids.retryAttempt]}, result = compareLineage(f.dir, options);
+  const f = await provenanceFixture(), options = {attempts: [f.ids.interruptedAttempt, f.ids.retryAttempt], aggregate: true}, result = compareLineage(f.dir, options);
   expect(result.status).toBe("ok"); expect(result.rows.map(row => row.attempts[0]!.status)).toEqual(["failed", "succeeded"]);
   expect(result.rows[1]!.attempts[0]!.retryAncestry).toEqual([f.ids.interruptedAttempt]);
   expect(result.rows[0]!.attempts[0]!.sampleGroup).toBe(result.rows[1]!.attempts[0]!.sampleGroup);
@@ -36,9 +36,30 @@ test("attempt comparison preserves failed outcomes and retry family without inve
   expect(result.rows[1]!.attempts[0]!.artifactDigests).toContain(f.outputSHA);
   expect(result.rows[1]!.attempts[0]!.costs).toMatchObject({compute: "unknown", transfer: "unknown", person: "unknown"});
   expect(result.aggregation.available).toBe(false);
+  expect(result.aggregation).not.toHaveProperty("metrics");
   const single = compareLineage(f.dir, {attempts: [f.ids.finalWinnerAttempt]});
   expect(single.aggregation).toEqual({performed: false, available: false, compatible: true, reasons: []});
   expect(result).toEqual(compareLineage(f.dir, options)); expect(result).not.toHaveProperty("winner");
+});
+
+test("lineage aggregates only successful compatible attempts of one commit with distinct seeds", async () => {
+  const f = await provenanceFixture(), attempts = [f.ids.baselineAttempt, f.ids.finalBaselineAttempt];
+  const plain = compareLineage(f.dir, {attempts});
+  expect(plain.aggregation).toEqual({performed: false, available: false, compatible: true, reasons: []});
+  const aggregate = compareLineage(f.dir, {attempts, aggregate: true});
+  expect(aggregate.rows).toEqual(plain.rows);
+  expect(aggregate.aggregation).toEqual({performed: true, available: true, compatible: true, reasons: [], metrics: {
+    score: {n: 2, mean: 10.5, sd: 0.5, min: 10, max: 11},
+  }});
+  expect(aggregate).not.toHaveProperty("winner");
+  for (const aggregate of [false, true]) {
+    const mixed = compareLineage(f.dir, {attempts: [f.ids.baselineAttempt, f.ids.finalWinnerAttempt], aggregate});
+    expect(mixed.status).toBe("ok");
+    expect(mixed.rows).toHaveLength(2);
+    expect(mixed.aggregation).toEqual({performed: false, available: false, compatible: false, reasons: ["different-commits"]});
+  }
+  const repeated = compareLineage(f.dir, {attempts: [f.ids.finalBaselineAttempt, f.ids.finalWinnerAttempt], aggregate: true});
+  expect(repeated.aggregation).toEqual({performed: false, available: false, compatible: false, reasons: ["different-commits", "duplicate-seeds"]});
 });
 
 test("candidate rows are the existing closed authority and keep every outcome", async () => {
