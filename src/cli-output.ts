@@ -204,7 +204,7 @@ const COMPLETED: Readonly<Record<string, string>> = {
   "lit document add": "Recorded the document declaration", "lit add": "Recorded the candidate", "lit search": "Recorded the literature search", "lit screen": "Recorded the screening decision",
   "lit verify": "Checked the selected identifiers", "lit card": "Saved the extraction card", "lit bib": "Built the verified bibliography",
   "plan set": "Saved the study plan", "watch set": "Saved the watch configuration", "paper build": "Built the checked manuscript", "renderer set": "Saved the renderer for this machine", "paper render record": "Recorded the render",
-  "evidence add": "Registered the survey evidence", "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
+  "evidence add": "Registered the survey evidence", "dataset add": "Appended the dataset items", "dataset freeze": "Froze the dataset", "paper plan set": "Saved the paper plan", "review add": "Recorded the review", "review resolve": "Resolved the review finding",
   "attempt run": "Recorded the attempt", "attempt cancel": "Cancelled the attempt", "attempt reconcile": "Reconciled the attempts",
   "console add": "Registered the study", "console remove": "Removed the study registration",
   archive: "Published the selected notes", "retention prune": "Pruned the retained references", "lit card export": "Exported the selected cards", "lit export-refs": "Exported the selected references",
@@ -213,7 +213,7 @@ const COMPLETED: Readonly<Record<string, string>> = {
 const NEXT: Readonly<Record<string, string[]>> = {
   init: ["status"], scope: ["gate", "list"], protocol: ["executor", "check"], "protocol set": ["executor", "check"],
   "executor set": ["executor", "check"], "lit document add": ["lit", "list"], "lit add": ["lit", "list"], "lit search": ["lit", "list"], "lit screen": ["lit", "list"], "lit verify": ["lit", "list"],
-  "plan set": ["plan", "show"], "watch set": ["watch", "show"], "evidence add": ["evidence", "list"], "paper plan set": ["paper", "plan", "show"],
+  "plan set": ["plan", "show"], "watch set": ["watch", "show"], "evidence add": ["evidence", "list"], "dataset add": ["dataset", "show"], "dataset freeze": ["dataset", "list"], "paper plan set": ["paper", "plan", "show"],
   "paper build": ["review", "show"], "renderer set": ["renderer", "check"], "paper render record": ["paper", "render", "show"], "review add": ["review", "show"], selection: ["investigate", "show"], "idea categories": ["idea", "report"],
   "investigate close": ["investigate", "show"], "attempt reconcile": ["attempt", "list"], "gate approve": ["gate", "list"],
 };
@@ -438,7 +438,7 @@ const HELP_GROUPS = [
   ["Literature", "lit", "watch"],
   ["Gates", "gate", "autonomy"],
   ["Plan", "plan", "run"],
-  ["Experiments", "protocol", "executor", "runners", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage"],
+  ["Experiments", "protocol", "executor", "runners", "attempt", "idea", "investigate", "ablate", "posthoc", "final", "selection", "retention", "lineage", "dataset"],
   ["Harness and experience", "harness", "experience"],
   ["Memory", "archive", "lesson", "lessons", "skill"],
   ["Paper and review", "paper", "renderer", "review", "cite", "evidence"],
