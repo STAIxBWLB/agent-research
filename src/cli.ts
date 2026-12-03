@@ -426,7 +426,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "gate list": count(spec, positional, 1); result = ops.gateList(positional[0]!); break;
     case "gate approve": case "gate reject":
       count(spec, positional, 2);
-      result = await ops.gateDecide(positional[0]!, positional[1]!, spec.name === "gate approve" ? "approve" : "reject", str("--reason"), ctx);
+      result = await ops.gateDecide(positional[0]!, positional[1]!, spec.name === "gate approve" ? "approve" : "reject", str("--reason"), ctx, undefined, flags["--require-attested-family"] === true);
       break;
     case "lit document add": {
       count(spec, positional, 1);
@@ -520,6 +520,15 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     }
     case "lit verify": if (!positional.length) throw new UsageError(`usage: ares ${spec.usage}`); result = await ops.verify(positional[0]!, positional.slice(1), ctx); break;
     case "lit bib": count(spec, positional, 1); result = await ops.bib(positional[0]!, ctx); break;
+    case "rubric set": case "judge record": {
+      count(spec, positional, 1);
+      const file = str("--file");
+      if (file === undefined) throw new UsageError(`${spec.name}: input required; pass --file PATH or --file - for JSON`);
+      const input = await readInput(file, io);
+      result = spec.name === "rubric set" ? await ops.rubricSet(positional[0]!, input, ctx) : await ops.judgeRecord(positional[0]!, input, ctx);
+      break;
+    }
+    case "rubric show": count(spec, positional, 1); result = ops.rubricShow(positional[0]!); break;
     case "review add": {
       const file = str("--file"), from = str("--from"), sidecar = str("--sidecar"), checklist = str("--checklist");
       if (from === "arev" && file === undefined && positional.length === 2) {

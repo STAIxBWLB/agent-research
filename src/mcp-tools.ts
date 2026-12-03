@@ -63,7 +63,30 @@ const PAPER_PLAN = obj({v: {type: "integer", enum: [1, 2, 3, 4]}, sections: {typ
 const EXECUTION_REFERENCE = obj({ v: { type: "integer", enum: [1] }, tool: { type: "string", enum: ["ares"] }, projectKey: text(256), kind: { type: "string", enum: [...PROVENANCE_KINDS] }, id: text(256), revision: text(128), sha256: { type: "string", minLength: 64, maxLength: 64 } }, ["v", "tool", "projectKey", "kind", "id"]);
 const LINEAGE_ATTEMPTS = { type: "array", minItems: 1, maxItems: 8, items: { ...text(16), minLength: 16 } };
 const LINEAGE_CANDIDATES = { type: "array", minItems: 1, maxItems: 8, items: { ...text(40), minLength: 40 } };
+const RUBRIC_HASH = { type: "string", minLength: 64, maxLength: 64, pattern: "^[a-f0-9]{64}$" };
+const RUBRIC_ID = { ...text(64), pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$" };
+const RUBRIC = obj({ v: { type: "integer", enum: [1] }, criteria: { type: "array", minItems: 1, maxItems: 20, items: obj({
+  id: RUBRIC_ID, description: text(500), scale: { type: "string", enum: ["binary", "ordinal-1-5"] }, blocking: { type: "boolean" },
+}, ["id", "description", "scale"]) } }, ["v", "criteria"]);
+const RUBRIC_FIELDS = {
+  rubricSha256: RUBRIC_HASH,
+  rubricScores: { type: "array", minItems: 1, maxItems: 20, items: obj({ id: RUBRIC_ID, score: { oneOf: [{ type: "boolean" }, { type: "integer", minimum: 1, maximum: 5 }] } }, ["id", "score"]) },
+  contrast: obj({
+    basis: { type: "string", enum: ["blinded-judgment"] }, baselineSha256: RUBRIC_HASH, armSha256: RUBRIC_HASH,
+    outcome: { type: "string", enum: ["improved", "unchanged", "regressed", "inconclusive"] },
+    presentations: { type: "array", minItems: 2, maxItems: 2, items: obj({
+      first: { type: "string", enum: ["baseline", "arm"] }, verdict: { type: "string", enum: ["first", "second", "tie"] },
+    }, ["first", "verdict"]) },
+  }, ["basis", "baselineSha256", "armSha256", "outcome", "presentations"]),
+};
+const JUDGE_SUBJECT = obj({ kind: { type: "string", enum: ["attempt", "dataset"] }, sha256: RUBRIC_HASH }, ["kind", "sha256"]);
+const JUDGE_VERSION = { type: "integer", enum: [1] };
+const JUDGE = { oneOf: [
+  obj({ v: JUDGE_VERSION, subject: JUDGE_SUBJECT, reviewer: obj({ id: text(128), modelFamily: text(128) }, ["id", "modelFamily"]), ...RUBRIC_FIELDS }, ["v", "subject", "reviewer", "rubricSha256", "rubricScores"]),
+  obj({ v: JUDGE_VERSION, subject: JUDGE_SUBJECT, arev: HANDLER_VALIDATED, contrast: RUBRIC_FIELDS.contrast }, ["v", "subject", "arev"]),
+] };
 const REVIEW = obj({
+  ...RUBRIC_FIELDS,
   v: { type: "integer", enum: [1] }, reviewer: obj({ id: text(128), modelFamily: text(128) }, ["id", "modelFamily"]), buildSha256: { type: "string", minLength: 64, maxLength: 64 },
   checklist: obj({ negativeResults: { type: "boolean" }, denominators: { type: "boolean" }, limitations: { type: "boolean" }, reproducibility: { type: "boolean" },
     survey: obj({ taxonomyPrinciple: { type: "boolean" }, noEnumeration: { type: "boolean" }, specificGaps: { type: "boolean" }, citationRelations: { type: "boolean" }, selectionReported: { type: "boolean" }, scopeControl: { type: "boolean" } }, ["taxonomyPrinciple", "noEnumeration", "specificGaps", "citationRelations", "selectionReported", "scopeControl"]) }, ["negativeResults", "denominators", "limitations", "reproducibility"]),
@@ -195,7 +218,7 @@ export const ARES_TOOLS: readonly McpTool[] = [
   { name: "ares_status", description: "Study summary: gates, candidate counts, verification counts, bibliography.", inputSchema: obj({ study }, ["study"]), annotations: read },
   { name: "ares_study_export", description: "Write a content-free study bundle (manifest, reduced ledger, attempt rows, closed results, review counts, evidence hashes) from committed study files into a new or empty directory. Refuses the whole export if a path, URL, env value or key-like token would be written. list=true only names the files. No executor or network.", inputSchema: obj({ study, bundle: text(4096), list: { type: "boolean" } }, ["study", "bundle"]), annotations: write },
   { name: "ares_scope_set", description: "Set scope.json (question, subquestions, include, exclude, yearFrom, yearTo, maxCandidates). A change returns the scope gate to pending.", inputSchema: obj({ study, scope: SCOPE }, ["study", "scope"]), annotations: write },
-  { name: "ares_gate", description: "List gates, or approve/reject scope, screen, design, final, review, runners, plan:node-id, accept:hypotheses|paper|reviews harness:<round-id>, or document:<sha256>. Document gates require explicit approval. Copilot accepts bind current draft hashes and are never automatic. Plan approvals bind all upstream output references and need complete upstream outputs; skip never bypasses them. The ledger records the actor; approval authority is workspace policy.", inputSchema: obj({ study, action: { type: "string", enum: ["list", "approve", "reject"] }, gate: text(PLAN_GATE_BYTES), reason }, ["study", "action"]), annotations: write },
+  { name: "ares_gate", description: "List gates, or approve/reject scope, screen, design, final, review, runners, plan:node-id, accept:hypotheses|paper|reviews harness:<round-id>, or document:<sha256>. Document gates require explicit approval. Copilot accepts bind current draft hashes and are never automatic. Plan approvals bind all upstream output references and need complete upstream outputs; skip never bypasses them. The ledger records the actor; approval authority is workspace policy.", inputSchema: obj({ study, action: { type: "string", enum: ["list", "approve", "reject"] }, gate: text(PLAN_GATE_BYTES), reason, requireAttestedFamily: { type: "boolean" } }, ["study", "action"]), annotations: write },
   { name: "ares_idea_add", description: "Add an experiment idea to the ledger, with optional existing parent and frozen commit. Unique run-name ids and commit ownership; at most 1000 ideas. Starts no work.", inputSchema: obj({ study, idea: IDEA }, ["study", "idea"]), annotations: write },
   { name: "ares_idea_decide", description: "Record refine/pivot with a reason of at most 2000 bytes. Ideas with commits require terminal own-commit attempts (at most 200). Untested ideas omit attempts to attach a first commit or pivot. Refine requires --commit with unique idea ownership; Pivot accepts optional cause/retryWhen (2000 bytes each); refine refuses them. Pivot rejects commit and closes further decisions. Starts no work.", inputSchema: obj({ study, id: text(64), decision: { type: "string", enum: ["refine", "pivot"] }, reason: text(2000), cause: text(2000), retryWhen: text(2000), attempts: { type: "array", maxItems: 200, items: attemptId }, commit: { type: "string", minLength: 40, maxLength: 40 } }, ["study", "id", "decision", "reason"]), annotations: write },
   { name: "ares_idea_categories", description: "Declare the study-local idea category vocabulary (1..32 names) in design/idea-categories.json. Later idea add refuses unknown categories. A planning aid outside the design seal; starts no work.", inputSchema: obj({ study, categories: obj({ v: { type: "integer", enum: [1] }, categories: { type: "array", minItems: 1, maxItems: 32, items: text(64) } }, ["v", "categories"]) }, ["study", "categories"]), annotations: write },
@@ -235,7 +258,10 @@ export const ARES_TOOLS: readonly McpTool[] = [
   { name: "ares_lit_card_list", description: "List stored cards with their fields and, for reused cards, the vault note and provenance.", inputSchema: obj({ study }, ["study"]), annotations: read },
   { name: "ares_lit_verify", description: "Check DOI or arXiv identifiers at Crossref, DataCite or arXiv and compare title and year. Never judges whether a paper supports a claim.", inputSchema: obj({ study, ids }, ["study"]), annotations: net },
   { name: "ares_lit_bib", description: "Write refs/references.bib from included and verified candidates. Needs the screen gate. Citekeys never change once assigned.", inputSchema: obj({ study }, ["study"]), annotations: write },
-  { name: "ares_review_add", description: "Record a bounded current-evidence-hash review with self-reported model family and checklist. Contradictions are always blocking; 100 reports per build, 200 findings per report, 4000-byte texts and a 60 KiB combined payload ceiling. Starts no build or controller. Pass review, or from=arev with receiptFile and optional sidecar or checklist JSON file paths.", inputSchema: obj({ study, review: REVIEW, from: { type: "string", enum: ["arev"] }, receiptFile: text(4096), sidecar: text(4096), checklist: text(4096) }, ["study"]), annotations: write },
+  { name: "ares_rubric_set", description: "Store and receipt the study's structured grading rubric. Changes reopen review approval. Starts no model or executor.", inputSchema: obj({ study, rubric: RUBRIC }, ["study", "rubric"]), annotations: write },
+  { name: "ares_rubric_show", description: "Read the active grading rubric and its digest.", inputSchema: obj({ study }, ["study"]), annotations: read },
+  { name: "ares_judge_record", description: "Record supplied scores for an attempt or dataset digest under the active rubric. Accepts a closed judgment form or an arev rubric receipt. Starts no model or executor.", inputSchema: obj({ study, judgment: JUDGE }, ["study", "judgment"]), annotations: write },
+  { name: "ares_review_add", description: "Record a current-evidence-hash review with a checklist and active rubric scores when configured. Imported arev receipts can supply runner-recorded family metadata. Contradictions are always blocking; 100 reports per build, 200 findings per report, 4000-byte texts and a 60 KiB combined payload ceiling. Starts no build or controller. Pass review, or from=arev with receiptFile and optional sidecar or checklist JSON file paths.", inputSchema: obj({ study, review: REVIEW, from: { type: "string", enum: ["arev"] }, receiptFile: text(4096), sidecar: text(4096), checklist: text(4096) }, ["study"]), annotations: write },
   { name: "ares_review_resolve", description: "Resolve a recorded review-id/finding-id with an explicit reason and actor. No votes or automatic contradiction resolution; historical reports stay in the ledger.", inputSchema: obj({ study, target: text(257), reason: text(4000) }, ["study", "target", "reason"]), annotations: write },
   { name: "ares_review_show", description: "Read current build/check readiness, review families, checklists, reviewer read-backs beside plan point claims (never matched or scored) and unresolved blocking findings. Claims readiness is unavailable (agent-hub#931) and nonblocking. Starts no network, build or controller.", inputSchema: obj({ study }, ["study"]), annotations: read },
   { name: "ares_review_checklist", description: "List the six optional survey checklist keys with their questions, the same wording reviewers answer in checklist.survey. Answers are displayed and never gate. Opens no study.", inputSchema: obj({}, []), annotations: read },
@@ -342,9 +368,12 @@ export function createAresMcp(env: NodeJS.ProcessEnv, http: Http = createHttp(en
     ares_attempt_reconcile: a => ops.attemptReconcile(dir(a), ctx),
     ares_attempt_logs: a => ops.attemptLogs(dir(a), a.id as string, { ...(a.stage !== undefined ? { stage: a.stage as "candidate" | "evaluator" } : {}), ...(a.candidateStage !== undefined ? { candidateStage: a.candidateStage as string } : {}), ...(a.stream !== undefined ? { stream: a.stream as "stdout" | "stderr" } : {}), ...(a.tailBytes !== undefined ? { tailBytes: a.tailBytes as number } : {}) }, ctx),
     ares_gate: a => {
-      if (a.action === "list") return ops.gateList(dir(a));
+      if (a.action === "list") {
+        if (a.requireAttestedFamily === true) throw new Error("attested-family check applies only to review approval; pass action=approve and gate=review");
+        return ops.gateList(dir(a));
+      }
       if (typeof a.gate !== "string") throw new Error("gate: required for approve and reject");
-      return ops.gateDecide(dir(a), a.gate, a.action === "approve" ? "approve" : "reject", a.reason as string | undefined, ctx);
+      return ops.gateDecide(dir(a), a.gate, a.action === "approve" ? "approve" : "reject", a.reason as string | undefined, ctx, undefined, a.requireAttestedFamily === true);
     },
     ares_lit_document_add: a => ops.litDocumentAdd(dir(a), a.declaration, ctx),
     ares_lit_add: a => ops.litAdd(dir(a), Object.fromEntries(Object.entries(a).filter(([key]) => key !== "study")), ctx),
@@ -369,6 +398,9 @@ export function createAresMcp(env: NodeJS.ProcessEnv, http: Http = createHttp(en
     ares_lit_card_list: a => ops.cardList(dir(a)),
     ares_lit_verify: a => ops.verify(dir(a), (a.ids as string[] | undefined) ?? [], ctx),
     ares_lit_bib: a => ops.bib(dir(a), ctx),
+    ares_rubric_set: a => ops.rubricSet(dir(a), a.rubric, ctx),
+    ares_rubric_show: a => ops.rubricShow(dir(a)),
+    ares_judge_record: a => ops.judgeRecord(dir(a), a.judgment, ctx),
     ares_review_add: a => {
       if (a.from === "arev" && typeof a.receiptFile === "string" && a.review === undefined) {
         return ops.reviewAddFromArev(dir(a), a.receiptFile, { ...(a.sidecar === undefined ? {} : { sidecar: a.sidecar as string }), ...(a.checklist === undefined ? {} : { checklist: a.checklist as string }) }, ctx);

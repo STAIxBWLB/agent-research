@@ -18,6 +18,8 @@ import { proposeSkill, decideSkill, listSkills, checkSkill } from "./memory/skil
 import { rankLessons, type LessonRankOptions } from "./memory/lessons.ts";
 import { createAmemClient } from "./memory/amem.ts";
 import { previewArchive, exportArchive, type ArchivePreview, type ArchiveResult } from "./memory/archive.ts";
+import { readRubric, setRubric } from "./rubric.ts";
+import { recordJudge } from "./judge.ts";
 import { addReview, resolveReview, reviewChecklist, reviewReadiness, reviewBinding, requireReviewReady } from "./paper/review.ts";
 import { buildPaper } from "./paper/build.ts";
 import { recordPaperRender, showPaperRender } from "./paper/render.ts";
@@ -304,13 +306,14 @@ export function gateList(dirArg: string) {
   });
 }
 
-export async function gateDecide(dirArg: string, gate: string, decision: "approve" | "reject", reason: string | undefined, ctx: Ctx, guard?: () => void) {
+export async function gateDecide(dirArg: string, gate: string, decision: "approve" | "reject", reason: string | undefined, ctx: Ctx, guard?: () => void, requireAttestedFamily = false) {
+  if (requireAttestedFamily && (gate !== "review" || decision !== "approve")) throw new Error("attested-family check only applies to review approval; use ares gate approve <dir> review --require-attested-family");
   const { dir, study } = openStudy(dirArg), name = gateName(gate), why = reason === undefined ? undefined : boundedText(reason, "--reason", 500);
   if (name === "design" || name === "final" || name === "runners" || isHarnessGate(name)) requireExperiment(study);
   return withLock(dir, () => {
     guard?.();
     if (name === "final") requireFinalInputs(dir);
-    if (name === "review" && decision === "approve") requireReviewReady(dir);
+    if (name === "review" && decision === "approve") requireReviewReady(dir, requireAttestedFamily);
     if (name.startsWith("plan:") && !readPlanState(dir, readLedger(dir)).definition.nodes.some(n => n.id === name.slice(5) && n.kind === "gate")) throw new Error(`gate ${name}: no gate node ${name.slice(5)} in the plan; run ares gate list and select an existing gate`);
     return decideGate(dir, name, decision, ctx.actor, binder(dir), why);
   });
@@ -861,6 +864,16 @@ export async function paperRenderStep(dirArg: string, ctx: Pick<Ctx, "actor" | "
   return runRenderStep(dir, { home: consoleHome(env), actor: ctx.actor, ...(ctx.runner ? { runner: ctx.runner } : {}) }, (file, receipt) => withLock(dir, () => recordPaperRender(dir, file, receipt, ctx.actor)));
 }
 
+export async function rubricSet(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor">) {
+  const { dir } = openStudy(dirArg); return withLock(dir, () => setRubric(dir, raw, ctx.actor));
+}
+export function rubricShow(dirArg: string) {
+  const { dir } = openStudy(dirArg); return readRubric(dir) ?? { rubric: null, sha256: null };
+}
+export async function judgeRecord(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor">) {
+  const { dir } = openStudy(dirArg); return withLock(dir, () => recordJudge(dir, raw, ctx.actor));
+}
+
 export async function reviewAdd(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor">) {
   const { dir } = openStudy(dirArg); return withLock(dir, () => addReview(dir, raw, ctx.actor));
 }
@@ -874,7 +887,7 @@ export async function reviewAddFromArev(dirArg: string, receiptFile: string, opt
   const sidecar = options.sidecar === undefined ? undefined : jsonFile(options.sidecar, "sidecar");
   const checklist = options.checklist === undefined ? undefined : jsonFile(options.checklist, "checklist");
   const report = convertArevReview(receipt, sidecar, checklist);
-  return withLock(dir, () => addReview(dir, report, ctx.actor, receipt.provenance));
+  return withLock(dir, () => addReview(dir, report, ctx.actor, receipt));
 }
 export async function reviewResolve(dirArg: string, target: string, reason: string, ctx: Pick<Ctx, "actor">) {
   const { dir } = openStudy(dirArg); return withLock(dir, () => resolveReview(dir, target, reason, ctx.actor));

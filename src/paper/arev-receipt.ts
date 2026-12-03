@@ -5,13 +5,16 @@ export const AREV_INPUT_BYTES = 1024 * 1024;
 export interface ArevProvenance { packetId: string; ledgerEntrySha256: string }
 interface ArevFinding { id: string; severity: string; kind?: string; text?: string }
 interface ArevAttestation { packetSha256: string; host: string; model: string; started: "run" }
-export interface ArevReceipt {
+export type FamilyAttestation = "runner-recorded" | "self-reported";
+interface ArevExchange {
   provenance: ArevProvenance;
-  buildSha256: string;
+  subjects: { path: string; role: string; sha256: string }[];
   reviewer: { id: string; modelFamily: string; model?: string; started: string; sameFamilyFallback: boolean };
   findings: ArevFinding[];
-  attestation?: ArevAttestation;
+  familyAttestation: FamilyAttestation;
+  rubricScores?: { id: string; score: boolean | number }[];
 }
+export interface ArevReceipt extends ArevExchange { buildSha256: string }
 
 function bad(reason: string): never {
   throw new Error(`review arev: ${reason}; re-export the record with arev export --to ares --record ID or correct the sidecar, then retry`);
@@ -97,38 +100,48 @@ function parseFinding(value: unknown): ArevFinding {
 }
 
 /** Validate arev's v1 single-record exchange and project the fields consumed by paper review. */
-export function parseArevReceipt(raw: unknown): ArevReceipt {
+export function parseArevExchange(raw: unknown, profile: "paper" | "rubric"): ArevExchange {
   const receipt = object(raw, ["v", "packetId", "profile", "subjectHashes", "reviewer", "attestation", "findings", "rubricScores", "ledgerEntrySha256"], "receipt");
   if (receipt.v !== 1) bad("unsupported receipt version, expected 1");
-  choice(receipt.profile, ["paper"], "receipt.profile");
+  choice(receipt.profile, [profile], "receipt.profile");
   const provenance = { packetId: hash(receipt.packetId, "packetId"), ledgerEntrySha256: hash(receipt.ledgerEntrySha256, "ledgerEntrySha256") };
   const subjects = array(receipt.subjectHashes, "subjectHashes", 500).map(value => {
     const row = object(value, ["path", "role", "sha256"], "subjectHashes entry");
     return { path: string(row.path, "subject path"), role: choice(row.role, ["artifact", "evidence", "contract", "source:material", "source:vault", "source:instructions"], "subject role"), sha256: hash(row.sha256, "subject sha256") };
   });
-  const evidence = subjects.filter(row => row.role === "evidence" && row.path === "paper/build/evidence.json");
-  if (evidence.length !== 1) bad("subjectHashes must contain exactly one evidence entry for paper/build/evidence.json");
   const reviewer = object(receipt.reviewer, ["id", "modelFamily", "model", "started", "sameFamilyFallback"], "reviewer");
   const model = reviewer.model === undefined ? undefined : string(reviewer.model, "reviewer.model");
   const started = choice(reviewer.started, ["self", "manual", "run"], "reviewer.started");
   if (typeof reviewer.sameFamilyFallback !== "boolean") bad("reviewer.sameFamilyFallback must be a boolean");
+  const id = string(reviewer.id, "reviewer.id", 128), modelFamily = string(reviewer.modelFamily, "reviewer.modelFamily", 128);
   let attestation: ArevAttestation | undefined;
   if (receipt.attestation !== undefined) {
     const value = object(receipt.attestation, ["packetSha256", "host", "model", "started"], "attestation");
     attestation = { packetSha256: hash(value.packetSha256, "attestation.packetSha256"), host: string(value.host, "attestation.host"), model: string(value.model, "attestation.model"), started: choice(value.started, ["run"], "attestation.started") };
   }
-  if (receipt.rubricScores !== undefined) for (const value of array(receipt.rubricScores, "rubricScores", 500)) {
-    const score = object(value, ["id", "score"], "rubric score");
-    string(score.id, "rubric score id");
-    if (typeof score.score !== "boolean" && (typeof score.score !== "number" || !Number.isInteger(score.score) || score.score < 1 || score.score > 5)) bad("rubric score must be boolean or an integer from 1 to 5");
+  if (attestation && (started !== attestation.started || id !== attestation.host || model !== attestation.model || modelFamily !== attestation.host)) {
+    bad("attestation host, model or run status disagrees with the runner reviewer fields");
   }
-  return { provenance, buildSha256: evidence[0]!.sha256,
-    reviewer: { id: string(reviewer.id, "reviewer.id", 128), modelFamily: string(reviewer.modelFamily, "reviewer.modelFamily", 128), ...(model === undefined ? {} : { model }), started, sameFamilyFallback: reviewer.sameFamilyFallback },
-    findings: array(receipt.findings, "findings", 200).map(parseFinding), ...(attestation === undefined ? {} : { attestation }) };
+  const rubricScores = receipt.rubricScores === undefined ? undefined : array(receipt.rubricScores, "rubricScores", 500).map(value => {
+    const score = object(value, ["id", "score"], "rubric score");
+    const id = string(score.id, "rubric score id");
+    if (typeof score.score !== "boolean" && (typeof score.score !== "number" || !Number.isInteger(score.score) || score.score < 1 || score.score > 5)) bad("rubric score must be boolean or an integer from 1 to 5");
+    return { id, score: score.score };
+  });
+  return { provenance, subjects,
+    reviewer: { id, modelFamily, ...(model === undefined ? {} : { model }), started, sameFamilyFallback: reviewer.sameFamilyFallback },
+    findings: array(receipt.findings, "findings", 200).map(parseFinding), familyAttestation: attestation ? "runner-recorded" : "self-reported",
+    ...(rubricScores === undefined ? {} : { rubricScores }) };
+}
+export function parseArevReceipt(raw: unknown): ArevReceipt {
+  const exchange = parseArevExchange(raw, "paper");
+  const evidence = exchange.subjects.filter(row => row.role === "evidence" && row.path === "paper/build/evidence.json");
+  if (evidence.length !== 1) bad("subjectHashes must contain exactly one evidence entry for paper/build/evidence.json");
+  return { ...exchange, buildSha256: evidence[0]!.sha256 };
 }
 
 export function convertArevReview(receipt: ArevReceipt, rawSidecar: unknown, checklist: unknown): ReviewReport {
-  const sidecar = rawSidecar === undefined ? {} : object(rawSidecar, ["checklist", "readback", "findings"], "sidecar");
+  const sidecar = rawSidecar === undefined ? {} : object(rawSidecar, ["checklist", "readback", "findings", "rubricSha256", "rubricScores", "contrast"], "sidecar");
   if (sidecar.checklist !== undefined && checklist !== undefined) bad("pass the checklist once, in the sidecar or with --checklist");
   const selectedChecklist = checklist === undefined ? sidecar.checklist : checklist;
   if (selectedChecklist === undefined) bad("checklist is required, in the sidecar or with --checklist PATH");
@@ -154,5 +167,9 @@ export function convertArevReview(receipt: ArevReceipt, rawSidecar: unknown, che
       location: item?.location ?? "manuscript", text: finding.text, blocking: finding.severity === "blocking" || finding.severity === "important" };
   });
   return validateReview({ v: 1, reviewer: { id: receipt.reviewer.id, modelFamily: receipt.reviewer.modelFamily }, buildSha256: receipt.buildSha256,
-    checklist: selectedChecklist, findings, ...(sidecar.readback === undefined ? {} : { readback: sidecar.readback }) });
+    checklist: selectedChecklist, findings,
+    ...(sidecar.rubricSha256 === undefined ? {} : { rubricSha256: sidecar.rubricSha256 }),
+    ...(sidecar.rubricScores === undefined ? {} : { rubricScores: sidecar.rubricScores }),
+    ...(sidecar.contrast === undefined ? {} : { contrast: sidecar.contrast }),
+    ...(sidecar.readback === undefined ? {} : { readback: sidecar.readback }) });
 }

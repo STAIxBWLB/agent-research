@@ -7,6 +7,7 @@ import { readAttemptRecords, type Attempt, type AttemptStatus } from "./exp/atte
 import { ablateResultPath, readClosedAblate } from "./exp/ablate.ts";
 import { finalResultPath, readClosedFinal } from "./exp/final.ts";
 import { readClosedInvestigation } from "./exp/investigate.ts";
+import { parseRubricScores } from "./rubric.ts";
 import { readSelection } from "./exp/selection.ts";
 import { designBinding, protocolHash, readProtocol } from "./exp/protocol.ts";
 import { FORMAT_VERSIONS } from "./manifest.ts";
@@ -31,6 +32,7 @@ const finite = (value: unknown): number | null => typeof value === "number" && N
 const METRIC_KEYS = new Set(["name", "unit", "metric"]);
 /** Closed data keys per ledger event type; unlisted types keep the envelope with empty data. Never host, containerId or hubProject. */
 const LEDGER_KEYS: Record<string, readonly string[]> = {
+  "rubric.set": ["sha256"], "judge.recorded": ["rubricSha256", "familyAttestation"],
   "scope.set": ["sha256"], "dataset.added": ["name", "added", "count", "sha256"], "dataset.frozen": ["name", "count", "sha256"], "autonomy.set": ["from", "to", "phase"], "gate.approve": ["gate", "binding"], "gate.reject": ["gate", "binding"],
   "lit.search": ["intent", "yearFrom", "sources", "added", "merged", "absorbed", "total"], "lit.screen": ["decision", "code"], "lit.card": ["id", "sha256"], "lit.card.exported": ["fingerprint"], "lit.refs.exported": ["fingerprint"], "lit.card.imported": [], "lit.bib": ["entries", "sha256"], "lit.verify": ["verified", "failed"],
   "archive.exported": ["fingerprint"], "skill.proposed": ["skillProposal", "sha256"], "skill.decided": ["skillProposal", "decision"], "watch.set": ["sha256"],
@@ -136,6 +138,26 @@ function closedResult<T>(name: string, read: () => { result: T }): unknown {
   try { return project(read().result); }
   catch (error) { throw new Error(`study export: ${name} result is not a verified closed result (${(error as Error).message}); fix it as that message says, then export again`); }
 }
+function exportedFamily(value: unknown): string {
+  const family = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return /^[a-z0-9][a-z0-9 ._-]{0,47}$/.test(family) ? family : "other";
+}
+function gradingFields(row: Record<string, unknown>) {
+  const scores = parseRubricScores(row);
+  return scores && { rubricSha256: scores.rubricSha256, rubricScores: scores.rubricScores };
+}
+function familyAttestation(data: Record<string, unknown>) {
+  return data.familyAttestation === "runner-recorded" && plain(data.arev)
+    && [data.arev.packetId, data.arev.ledgerEntrySha256].every(hash => typeof hash === "string" && SHA256.test(hash))
+    ? "runner-recorded" : "self-reported";
+}
+function judgments(events: LedgerEvent[]) {
+  return events.filter(event => event.type === "judge.recorded").map(({ data }) => {
+    const grading = gradingFields(data);
+    if (!grading) throw new Error("study export: judge.recorded is missing rubric scores; restore the last valid study ledger");
+    return { ...grading, modelFamily: exportedFamily(data.modelFamily), familyAttestation: familyAttestation(data) };
+  });
+}
 function reviews(events: LedgerEvent[]) {
   const resolved = new Map<string, number>(), resolvedIds = new Set<string>();
   for (const e of events) if (e.type === "review.resolved" && typeof e.data.reviewId === "string") { resolved.set(e.data.reviewId, (resolved.get(e.data.reviewId) ?? 0) + 1); if (typeof e.data.findingId === "string") resolvedIds.add(`${e.data.reviewId}/${e.data.findingId}`); }
@@ -145,11 +167,10 @@ function reviews(events: LedgerEvent[]) {
     for (const f of findings) { const kind = typeof f.kind === "string" && TOKEN.test(f.kind) ? f.kind : "other"; kinds[kind] = (kinds[kind] ?? 0) + 1; }
     for (const f of findings) { const repair = f.repair === "paragraph" || f.repair === "section" ? f.repair : "edit"; repairs[repair] = (repairs[repair] ?? 0) + 1; }
     const id = typeof e.data.id === "string" ? e.data.id : "";
-    const family = typeof reviewer.modelFamily === "string" ? reviewer.modelFamily.trim().toLowerCase() : "";
     // Section names are reviewer text: export only their hashes with open-at-build markers, never the names.
     const sections = [...new Set(findings.flatMap(f => typeof f.section === "string" && f.section.trim() ? [f.section.trim()] : []))];
     const openSections = [...new Set(findings.flatMap(f => typeof f.section === "string" && f.section.trim() && typeof f.id === "string" && !resolvedIds.has(`${id}/${f.id}`) ? [f.section.trim()] : []))];
-    return { idSha256: sha256(id), at: isoAt(e.at), modelFamily: /^[a-z0-9][a-z0-9 ._-]{0,47}$/.test(family) ? family : "other", buildSha256: typeof review.buildSha256 === "string" && HEX.test(review.buildSha256) ? review.buildSha256 : null, findings: findings.length, blocking: findings.filter(f => f.blocking === true).length, kinds, repairs, resolved: resolved.get(id) ?? 0, sections, openSections };
+    return { idSha256: sha256(id), at: isoAt(e.at), modelFamily: exportedFamily(reviewer.modelFamily), familyAttestation: familyAttestation(e.data), ...gradingFields(review), buildSha256: typeof review.buildSha256 === "string" && HEX.test(review.buildSha256) ? review.buildSha256 : null, findings: findings.length, blocking: findings.filter(f => f.blocking === true).length, kinds, repairs, resolved: resolved.get(id) ?? 0, sections, openSections };
   });
 }
 /** Content-free per-section rounds and pass at the latest built evidence hash, plus the repair-scope histogram. */
@@ -242,7 +263,7 @@ function readBundle(dirArg: string, maxFileBytes: number) {
   const experiment = study.mode === "experiment", current = experiment ? readProtocol(dir) : undefined, rule = current ? readSelection(dir, current) : undefined;
   const investigate: Record<string, unknown> = {};
   if (rule && existsSync(join(dir, "runs", rule.run, "investigate.json"))) investigate[rule.run] = closedResult("investigate", () => readClosedInvestigation(dir));
-  const reviewRows = reviews(events), protocol = study.mode === "experiment" ? readProtocol(dir) : undefined;
+  const reviewRows = reviews(events), judgeRows = judgments(events), protocol = study.mode === "experiment" ? readProtocol(dir) : undefined;
   const lines = (rows: unknown[]) => rows.map(r => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : "");
   const paperEvidence = evidence(dir);
   const surveyEvidence = experiment ? [] : loadSurveyEvidence(dir).map(({ key, sha256 }) => ({ key, sha256 }));
@@ -251,6 +272,7 @@ function readBundle(dirArg: string, maxFileBytes: number) {
     "attempts.jsonl": attemptLines.join(""),
     "results.json": JSON.stringify({
       investigate,
+      ...(judgeRows.length ? { judgments: judgeRows } : {}),
       ablate: experiment && existsSync(ablateResultPath(dir)) ? closedResult("ablate", () => readClosedAblate(dir)) : null,
       final: experiment && existsSync(finalResultPath(dir)) ? closedResult("final", () => readClosedFinal(dir)) : null,
     }, null, 2) + "\n",

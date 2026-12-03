@@ -1,4 +1,5 @@
-import type { ArevProvenance } from "./arev-receipt.ts";
+import { parseRubricScores, readRubric, rubricBlockingFailures, validateActiveScores, type RubricScores } from "../rubric.ts";
+import type { ArevProvenance, FamilyAttestation } from "./arev-receipt.ts";
 import { requireCopilotAccept, CopilotAcceptError } from "../copilot.ts";
 import { boundedText, commit, onlyKeys, openStudy, plain, readLedger, sha256, type Actor, type LedgerEvent } from "../study.ts";
 import { readCurrentBuild } from "./build.ts";
@@ -29,7 +30,7 @@ export function surveyChecklistMode(dir: string, mode: string): SurveyChecklistM
 /** Unset means show for every study mode. */
 export function readbackMode(dir: string): ReadbackMode { return readReviewSettings(dir).readback ?? "show"; }
 export interface ReviewFinding { id: string; kind: typeof REVIEW_KINDS[number]; location: string; text: string; blocking: boolean; repair?: RepairScope; section?: string }
-export interface ReviewReport {
+export interface ReviewReport extends Partial<RubricScores> {
   v: 1; reviewer: { id: string; modelFamily: string }; buildSha256: string;
   checklist: { negativeResults: boolean; denominators: boolean; limitations: boolean; reproducibility: boolean; survey?: SurveyAnswers };
   findings: ReviewFinding[];
@@ -40,7 +41,7 @@ export interface ReviewPointFindings {
   findings: { reviewId: string; findingId: string; kind: ReviewFinding["kind"]; blocking: boolean }[];
 }
 interface Resolution { reason: string; actor: Actor; at: string }
-interface ReviewRecord { id: string; arev?: ArevProvenance; report: ReviewReport; actor: Actor; at: string; resolutions: Record<string, Resolution> }
+interface ReviewRecord { id: string; arev?: ArevProvenance; familyAttestation: FamilyAttestation; report: ReviewReport; actor: Actor; at: string; resolutions: Record<string, Resolution> }
 function bad(message: string): never { throw new Error(`review: ${message}; inspect ares review show, correct the report or target, and retry`); }
 function text(raw: unknown, field: string, max = 4000): string {
   let value: string;
@@ -56,7 +57,7 @@ function object(raw: unknown, keys: string[], field: string, strict: boolean): R
 }
 export function validateReview(raw: unknown, strict = true): ReviewReport {
   try {
-    const value = object(raw, ["v", "reviewer", "buildSha256", "checklist", "findings", "readback"], "report", strict);
+    const value = object(raw, ["v", "reviewer", "buildSha256", "checklist", "findings", "readback", "rubricSha256", "rubricScores", "contrast"], "report", strict);
     if (value.v !== 1) throw new Error("review: unsupported report version; use an ares version that supports this report, keeping the original bytes unchanged");
     const reviewer = object(value.reviewer, ["id", "modelFamily"], "reviewer", strict), checklist = object(value.checklist, ["negativeResults", "denominators", "limitations", "reproducibility", "survey"], "checklist", strict);
     const buildSha256 = text(value.buildSha256, "buildSha256", 64);
@@ -92,7 +93,9 @@ export function validateReview(raw: unknown, strict = true): ReviewReport {
       return { id, kind: finding.kind as typeof REVIEW_KINDS[number], location: text(finding.location, `finding ${id}.location`), text: text(finding.text, `finding ${id}.text`), blocking: finding.kind === "contradiction" || finding.blocking,
         ...(finding.repair !== undefined ? { repair: finding.repair as RepairScope } : {}), ...(finding.section !== undefined ? { section: text(finding.section, `finding ${id}.section`, 256).trim() } : {}) };
     });
-    return { v: 1, reviewer: { id: text(reviewer.id, "reviewer.id", 128), modelFamily: text(reviewer.modelFamily, "reviewer.modelFamily", 128).trim().toLowerCase() }, buildSha256, checklist: { negativeResults: checklist.negativeResults as boolean, denominators: checklist.denominators as boolean, limitations: checklist.limitations as boolean, reproducibility: checklist.reproducibility as boolean, ...(survey ? { survey } : {}) }, findings, ...(readback ? { readback } : {}) };
+    const rubricScores = parseRubricScores(value);
+    if (rubricScores?.contrast && rubricScores.contrast.armSha256 !== buildSha256) bad("contrast.armSha256 must match the graded buildSha256");
+    return { v: 1, reviewer: { id: text(reviewer.id, "reviewer.id", 128), modelFamily: text(reviewer.modelFamily, "reviewer.modelFamily", 128).trim().toLowerCase() }, buildSha256, checklist: { negativeResults: checklist.negativeResults as boolean, denominators: checklist.denominators as boolean, limitations: checklist.limitations as boolean, reproducibility: checklist.reproducibility as boolean, ...(survey ? { survey } : {}) }, findings, ...(readback ? { readback } : {}), ...rubricScores };
   } catch (error) {
     const message = error instanceof Error ? error.message : "invalid report";
     if (message.includes("; inspect ares review show") || message.includes("supports this report")) throw error;
@@ -107,7 +110,9 @@ export function foldReviews(events: LedgerEvent[]): ReviewRecord[] {
       if (count > 100 || rows.some(row => row.id === id)) bad("review journal has duplicate ids or more than 100 reviews for one build; restore its last valid version");
       const arev = event.data.arev;
       if (arev !== undefined && (!plain(arev) || ![arev.packetId, arev.ledgerEntrySha256].every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))) bad("stored arev provenance is invalid");
-      counts.set(report.buildSha256, count); rows.push({ id, report, actor: event.actor, at: event.at, resolutions: Object.create(null) as Record<string, Resolution>,
+      const familyAttestation = event.data.familyAttestation === undefined ? "self-reported" : event.data.familyAttestation;
+      if ((familyAttestation !== "self-reported" && familyAttestation !== "runner-recorded") || (familyAttestation === "runner-recorded" && !arev)) bad("stored family attestation is invalid; restore the review ledger from its valid records");
+      counts.set(report.buildSha256, count); rows.push({ id, report, familyAttestation, actor: event.actor, at: event.at, resolutions: Object.create(null) as Record<string, Resolution>,
         ...(arev === undefined ? {} : { arev: { packetId: arev.packetId as string, ledgerEntrySha256: arev.ledgerEntrySha256 as string } }) });
     } else if (event.type === "review.resolved") {
       const row = rows.find(row => row.id === event.data.reviewId), finding = row?.report.findings.find(f => f.id === event.data.findingId);
@@ -118,12 +123,14 @@ export function foldReviews(events: LedgerEvent[]): ReviewRecord[] {
   return rows;
 }
 /** Caller holds the study lock; report ids are generated, findings never disappear by vote. */
-export function addReview(dirArg: string, raw: unknown, actor: Actor, arev?: ArevProvenance) {
+export function addReview(dirArg: string, raw: unknown, actor: Actor, imported?: { provenance: ArevProvenance; familyAttestation: FamilyAttestation }) {
   const { dir, study } = openStudy(dirArg);
   requireCopilotAccept(dir, "paper");
   const report = validateReview(raw), current = readCurrentBuild(dir);
-  if (arev && report.buildSha256 !== current.evidenceSha256) bad(`stale arev evidence hash ${report.buildSha256}, expected ${current.evidenceSha256}; export a review of the current paper build`);
+  if (imported && report.buildSha256 !== current.evidenceSha256) bad(`stale arev evidence hash ${report.buildSha256}, expected ${current.evidenceSha256}; export a review of the current paper build`);
   const events = readLedger(dir), rows = foldReviews(events);
+  validateActiveScores(readRubric(dir, events), parseRubricScores({ ...report }));
+  const familyAttestation = imported?.familyAttestation ?? "self-reported", arev = imported?.provenance;
   if (!report.checklist.survey && surveyChecklistMode(dir, study.mode) === "require") bad("checklist.survey is required by study.toml [review] surveyChecklist = \"require\"; add the six survey answers listed by ares review checklist (false answers are allowed)");
   if (!report.readback && readbackMode(dir) === "require") bad("readback is required by study.toml [review] readback = \"require\"; add readback.claims with 1 to 8 single-line claims the manuscript makes");
   if (report.buildSha256 !== current.evidenceSha256) bad("stale buildSha256; use the evidenceSha256 from the current ares paper build output");
@@ -132,8 +139,8 @@ export function addReview(dirArg: string, raw: unknown, actor: Actor, arev?: Are
   if (rows.some(row => row.id === id)) bad("review id collision; inspect the journal before retrying");
   // ponytail: the ledger's existing 64 KiB event limit is stricter than individual text/count limits combined.
   if (Buffer.byteLength(JSON.stringify(report)) > 60 * 1024) bad("combined report exceeds the 60 KiB review payload ceiling; shorten texts or submit fewer findings per report");
-  commit(dir, [], [{ actor, type: "review.added", data: { id, review: report, ...(arev ? { arev } : {}) } }]);
-  return { id, ...report, ...(arev ? { arev } : {}) };
+  commit(dir, [], [{ actor, type: "review.added", data: { id, review: report, familyAttestation, ...(arev ? { arev } : {}) } }]);
+  return { id, ...report, familyAttestation, ...(arev ? { arev } : {}) };
 }
 export function resolveReview(dirArg: string, target: string, reason: string, actor: Actor) {
   const { dir } = openStudy(dirArg);
@@ -152,16 +159,16 @@ function canonical(raw: unknown): string {
   if (plain(raw)) return `{${Object.keys(raw).sort().map(key => `${JSON.stringify(key)}:${canonical(raw[key])}`).join(",")}}`;
   return JSON.stringify(raw) ?? "null";
 }
-function binding(current: { manuscriptSha256: string; evidenceSha256: string }, events: LedgerEvent[], rows: ReviewRecord[]): string {
+function binding(current: { manuscriptSha256: string; evidenceSha256: string }, events: LedgerEvent[], rows: ReviewRecord[], rubricSha256?: string): string {
   const selected = rows.filter(row => row.report.buildSha256 === current.evidenceSha256), ids = new Set(selected.map(row => row.id));
   const added = events.filter(e => e.type === "review.added" && ids.has(e.data.id as string)).map(e => sha256(canonical(e))).sort();
   const resolutions = events.filter(e => e.type === "review.resolved" && ids.has(e.data.reviewId as string)).map(e => sha256(canonical(e))).sort();
-  return sha256(JSON.stringify([current.manuscriptSha256, current.evidenceSha256, added, resolutions]));
+  return sha256(JSON.stringify([current.manuscriptSha256, current.evidenceSha256, added, resolutions, ...(rubricSha256 ? [rubricSha256] : [])]));
 }
 export function reviewBinding(dirArg: string): string | undefined {
-  try { const { dir } = openStudy(dirArg), current = readCurrentBuild(dir), events = readLedger(dir); return binding(current, events, foldReviews(events)); } catch { return undefined; }
+  try { const { dir } = openStudy(dirArg), current = readCurrentBuild(dir), events = readLedger(dir); return binding(current, events, foldReviews(events), readRubric(dir, events)?.sha256); } catch { return undefined; }
 }
-export function reviewReadiness(dirArg: string) {
+export function reviewReadiness(dirArg: string, requireAttestedFamily = false) {
   const { dir, study } = openStudy(dirArg), events = readLedger(dir), unmet: { code: string; message: string }[] = [];
   for (const artifact of ["paper", "reviews"] as const) {
     try { requireCopilotAccept(dir, artifact); }
@@ -174,8 +181,31 @@ export function reviewReadiness(dirArg: string) {
   if (check && !check.ok) unmet.push({ code: "paper-check", message: `paper check has ${check.findings.length} finding(s); run ares paper check --json and fix every finding` });
   let rows: ReviewRecord[] = [];
   try { rows = foldReviews(events); } catch (error) { unmet.push({ code: "review-journal", message: error instanceof Error ? error.message : "review journal invalid; restore its valid events" }); }
-  const buildSha256 = current?.evidenceSha256, reviews = rows.filter(row => row.report.buildSha256 === buildSha256), families = [...new Set(reviews.map(row => row.report.reviewer.modelFamily))].sort();
-  if (families.length < 2) unmet.push({ code: "model-families", message: "fewer than two distinct model families reviewed the current evidence hash; add current-build reviews from two families" });
+  const buildSha256 = current?.evidenceSha256, reviews = rows.filter(row => row.report.buildSha256 === buildSha256);
+  let rubric: ReturnType<typeof readRubric>;
+  try { rubric = readRubric(dir, events); }
+  catch (error) { unmet.push({ code: "rubric", message: error instanceof Error ? error.message : "rubric unavailable; inspect ares rubric show and restore the current rubric" }); }
+  const scoredReviews = reviews.filter(row => !rubric || row.report.rubricSha256 === rubric.sha256);
+  if (rubric) for (const row of scoredReviews) {
+    try {
+      const scores = parseRubricScores({ ...row.report });
+      validateActiveScores(rubric, scores);
+      const failed = scores ? rubricBlockingFailures(rubric, scores) : [];
+      if (failed.length) unmet.push({ code: "rubric-blocking", message: `review ${row.id} failed blocking criteria ${failed.join(", ")}; revise the manuscript, rebuild, and record a new review` });
+    } catch (error) {
+      unmet.push({ code: "rubric", message: error instanceof Error ? error.message : "stored scores are invalid; inspect ares review show and restore its valid journal" });
+    }
+  }
+  const familiesFor = (selected: ReviewRecord[]) => [...new Set(selected.map(row => row.report.reviewer.modelFamily))].sort();
+  const families = familiesFor(scoredReviews);
+  const attestedFamilies = familiesFor(scoredReviews.filter(row => row.familyAttestation === "runner-recorded"));
+  const selfReportedFamilies = familiesFor(scoredReviews.filter(row => row.familyAttestation === "self-reported"));
+  if (families.length < 2) unmet.push({ code: "model-families", message: rubric
+    ? "fewer than two distinct model families scored the current rubric and evidence hash; add current-build reviews using ares rubric show"
+    : "fewer than two distinct model families reviewed the current evidence hash; add current-build reviews from two families" });
+  if (requireAttestedFamily && (selfReportedFamilies.length || attestedFamilies.length < 2)) {
+    unmet.push({ code: "attested-family", message: "strict approval needs two runner-recorded families and all qualifying reviews must be runner-recorded; record and import arev run receipts for a current build without self-reported reviews" });
+  }
   const openBlocking = reviews.flatMap(row => row.report.findings.filter(f => f.blocking && !row.resolutions[f.id]).map(f => ({ reviewId: row.id, findingId: f.id, kind: f.kind, location: f.location, text: f.text })));
   if (openBlocking.length) unmet.push({ code: "blocking-findings", message: `open blocking findings: ${openBlocking.map(f => `${f.reviewId}/${f.findingId} (${f.kind})`).join(", ")}; resolve each with a reason using ares review resolve` });
   const rounds = roundsView(dir, rows, buildSha256), survey = surveyView(dir, study.mode, reviews), points = pointView(reviews), readbacks = readbackView(dir, reviews);
@@ -184,7 +214,7 @@ export function reviewReadiness(dirArg: string) {
   let requireRender = false;
   try { requireRender = readPaperSettings(dir).requireRender === true; } catch { /* roundsView already reports unreadable settings */ }
   if (requireRender && !render.current) unmet.push({ code: "render", message: `requireRender is set and ${render.reason ?? "no current render"}` });
-  return { ready: unmet.length === 0, buildSha256: buildSha256 ?? null, ...(current ? { manuscriptSha256: current.manuscriptSha256 } : {}), check: check ?? null, reviews, families, openBlocking, ...points, checklists: reviews.map(row => { const { survey: answers, ...rest } = row.report.checklist; return { reviewId: row.id, ...rest, ...(survey.surveyChecklist === "off" || answers === undefined ? {} : { survey: answers }) }; }), claims: "unavailable (STAIxBWLB/agent-hub#931)", render, unmet, ...rounds, ...survey, readback: readbacks.readback, readbacks: readbacks.readbacks, ...(readbacks.planClaims ? { planClaims: readbacks.planClaims } : {}), info: [...rounds.info, ...survey.info, ...readbacks.info] };
+  return { ready: unmet.length === 0, buildSha256: buildSha256 ?? null, ...(current ? { manuscriptSha256: current.manuscriptSha256 } : {}), check: check ?? null, reviews, families, attestedFamilies, selfReportedFamilies, ...(rubric ? { rubricSha256: rubric.sha256 } : {}), openBlocking, ...points, checklists: reviews.map(row => { const { survey: answers, ...rest } = row.report.checklist; return { reviewId: row.id, ...rest, ...(survey.surveyChecklist === "off" || answers === undefined ? {} : { survey: answers }) }; }), claims: "unavailable (STAIxBWLB/agent-hub#931)", render, unmet, ...rounds, ...survey, readback: readbacks.readback, readbacks: readbacks.readbacks, ...(readbacks.planClaims ? { planClaims: readbacks.planClaims } : {}), info: [...rounds.info, ...survey.info, ...readbacks.info] };
 }
 /** Exact location metadata only: no paper-plan lookup, support judgment or readiness change. */
 function pointView(reviews: ReviewRecord[]): { openByPoint?: ReviewPointFindings[] } {
@@ -260,8 +290,8 @@ export function sectionRounds(rows: ReviewRecord[], buildSha256: string | undefi
   });
   return { sections, openBySection, overBudget: sections.filter(s => s.overBudget).map(s => ({ section: s.section, rounds: s.rounds, advice: s.section === null ? "review the study or ask a person" : OVER_BUDGET_ADVICE })) };
 }
-export function requireReviewReady(dir: string): void {
-  const report = reviewReadiness(dir), accept = report.unmet.find(item => item.code.startsWith("accept:") || item.code === "accept-source");
+export function requireReviewReady(dir: string, requireAttestedFamily = false): void {
+  const report = reviewReadiness(dir, requireAttestedFamily), accept = report.unmet.find(item => item.code.startsWith("accept:") || item.code === "accept-source");
   if (accept) throw new CopilotAcceptError(accept.message);
   if (!report.ready) throw new Error(`gate review: ${report.unmet.map(item => `${item.code}: ${item.message}`).join("; ")}; inspect ares review show before approval`);
 }
