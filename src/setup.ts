@@ -200,7 +200,8 @@ export function runSetup(target: string, mode: SetupMode, options: { env: NodeJS
     const item: HostSetup = { action, selection: { host, paths, name: "ares", receiptDir } };
     try {
       if (suiteInstall && mode !== "undo") {
-        throw new EntryRefusal("suite-managed", `${file}: this entry is managed by asuite; run asuite sync`, { file });
+        const nextStep = host === "agy" ? "run asuite sync --hosts agy --workspace . from the workspace" : "run asuite sync";
+        throw new EntryRefusal("suite-managed", `${file}: ares is running from an asuite install, so asuite owns this entry; ${nextStep}`, { file });
       }
       inspectHost(item, mode, desired);
     }

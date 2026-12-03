@@ -96,12 +96,17 @@ test.each(["claude", "codex"] as const)("managed Orca %s setup uses the personal
   expect(fs.readFileSync(profileConfig, "utf8")).toBe(profileContents);
 });
 
-test("a suite installation refuses setup even before a suite receipt exists", () => {
+test.each([
+  ["claude", "run asuite sync"],
+  ["agy", "run asuite sync --hosts agy --workspace . from the workspace"],
+] as const)("a suite installation refuses %s setup even before a suite receipt exists", (host, nextStep) => {
   const f = fixture();
   const installRoot = root("9.0.0", join(f.family, "suite", "pkgs", "ares", "9.0.0", "node_modules", "@staix", "agent-research"));
   for (const mode of ["dry-run", "apply"] as const) {
-    const report = runSetup("claude", mode, { ...f.options, root: installRoot });
+    const report = runSetup(host, mode, { ...f.options, root: installRoot });
     expect(report).toMatchObject({ applied: false, actions: [{ change: "refused", code: "suite-managed" }] });
+    expect(report.actions[0]!.reason).toContain("ares is running from an asuite install");
+    expect(report.actions[0]!.reason).toEndWith(nextStep);
     expect(fs.existsSync(report.actions[0]!.file)).toBe(false);
     expect(fs.existsSync(report.actions[0]!.receipt)).toBe(false);
   }
