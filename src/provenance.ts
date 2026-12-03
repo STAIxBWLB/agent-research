@@ -9,6 +9,7 @@ import { TASK_BYTES, TASK_FILES, METRIC_LIMIT, validateStoredProtocol, validateP
 import { validateExecutor } from "./exp/executor.ts";
 import { foldIdeas } from "./exp/ideas.ts";
 import { readClosedInvestigation, type CommitResult } from "./exp/investigate.ts";
+import { sampleMean } from "./exp/selection.ts";
 import { readClosedFinal } from "./exp/final.ts";
 import { readClosedAblate } from "./exp/ablate.ts";
 import { validatePlan } from "./plan/definition.ts";
@@ -584,10 +585,13 @@ export interface AttemptComparison {
   costs: {wallMilliseconds: number | "unknown"; storageBytes: number | "unknown"; compute: "unknown"; transfer: "unknown"; verification: "unknown"; retention: "unknown"; materialization: "unknown"; idle: "unknown"; person: "unknown"};
 }
 export interface LineageComparisonRow { kind: "attempt" | "candidate"; id: string; state: "available" | "unavailable"; attempts: AttemptComparison[]; candidate?: CommitResult; reasons: string[] }
+interface MetricSummary { n: number; mean: number; sd: number; min: number; max: number }
 export interface LineageComparison {
   v: 1; status: ProvenancePage["status"]; sourceSha256: string | null; ledgerPosition: number | null;
   rows: LineageComparisonRow[]; issues: ProvenanceIssue[]; retriesAreIndependent: false;
-  aggregation: {performed: false; available: false; compatible: boolean; reasons: string[]}; resultAuthority: "existing-investigation-and-final-only";
+  aggregation: {performed: false; available: false; compatible: boolean; reasons: string[]}
+    | {performed: true; available: true; compatible: true; reasons: []; metrics: Record<string, MetricSummary>};
+  resultAuthority: "existing-investigation-and-final-only";
 }
 function comparisonAttempt(value: Attempt, attempts: Map<string, Attempt>, disposals: RetentionDisposalIndex): AttemptComparison {
   if (!HASH.test(value.protocolHash) || !/^[a-f0-9]{40}$/.test(value.treeId) || !Array.isArray(value.metrics) || value.metrics.length > METRIC_LIMIT || value.metrics.some(metric => !plain(metric) || typeof metric.name !== "string" || typeof metric.unit !== "string" || metric.provenance !== "ares-observed" || typeof metric.value !== "number" || !Number.isFinite(metric.value))) fail("malformed-comparison-attempt");
@@ -613,9 +617,29 @@ function comparisonAttempt(value: Attempt, attempts: Map<string, Attempt>, dispo
     retryOf: value.retryOf ?? null, retryAncestry: ancestry, sampleGroup: sha256(canonical([value.commit, value.protocolHash, value.seed])), comparabilityReasons: metricReasons, metrics: value.metrics,
     ...(reuse === undefined ? {} : {reuse}), artifactDigests: [...new Set(value.outputs.map(output => output.sha256))].sort(), costs: {wallMilliseconds: Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : "unknown", storageBytes: (value.status === "succeeded" || value.outputs.length > 0) && Number.isSafeInteger(storage) ? storage : "unknown", compute: "unknown", transfer: "unknown", verification: "unknown", retention: "unknown", materialization: "unknown", idle: "unknown", person: "unknown"} };
 }
-/** Descriptive rows only: no arithmetic, new winner, result receipt, executor reads or effects. */
-export function compareLineage(dirArg: string, options: {attempts?: string[]; candidates?: string[]}): LineageComparison {
-  if (!plain(options as unknown) || Object.keys(options).some(name => !["attempts", "candidates"].includes(name)) || (options.attempts === undefined) === (options.candidates === undefined)) throw new Error("lineage compare: select exactly one of attempts or candidates; pass 1..8 native ids before retrying");
+function summarizeMetrics(attempts: readonly AttemptComparison[]): Record<string, MetricSummary> {
+  const samples = new Map<string, number[]>();
+  for (const attempt of attempts) for (const metric of attempt.metrics) {
+    const values = samples.get(metric.name);
+    if (values) values.push(metric.value);
+    else samples.set(metric.name, [metric.value]);
+  }
+  return Object.fromEntries([...samples].map(([name, values]) => {
+    const n = values.length, mean = sampleMean(values)!, min = Math.min(...values), max = Math.max(...values);
+    const scale = Math.max(Math.abs(min), Math.abs(max));
+    const variance = scale === 0 ? 0 : values.reduce((sum, value) => {
+      const delta = value - mean;
+      const normalized = Number.isFinite(delta) ? delta / scale : value / scale - mean / scale;
+      return sum + normalized ** 2;
+    }, 0) / n;
+    // Compute population standard deviation in normalized units to avoid overflow.
+    return [name, {n, mean, sd: Math.min(1, Math.sqrt(variance)) * scale, min, max}];
+  }));
+}
+/** Descriptive rows and optional summaries. Comparison never creates a result receipt or reads the executor. */
+export function compareLineage(dirArg: string, options: {attempts?: string[]; candidates?: string[]; aggregate?: boolean}): LineageComparison {
+  if (!plain(options as unknown) || Object.keys(options).some(name => !["attempts", "candidates", "aggregate"].includes(name)) || (options.attempts === undefined) === (options.candidates === undefined)) throw new Error("lineage compare: select exactly one of attempts or candidates; pass 1..8 native ids before retrying");
+  if (options.aggregate !== undefined && typeof options.aggregate !== "boolean") throw new Error("lineage compare: aggregate must be a boolean; pass true to request summaries or omit it");
   const ids = options.attempts ?? options.candidates!, kind = options.attempts ? "attempt" : "candidate";
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > 8 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== "string" || !(kind === "attempt" ? ATTEMPT : /^[a-f0-9]{40}$/).test(id))) throw new Error("lineage compare: select 1..8 distinct 16-hex attempt ids or 40-hex candidate commits; correct the selection before retrying");
   const result: LineageComparison = {v: 1, status: "unavailable", sourceSha256: null, ledgerPosition: null, rows: [], issues: [], retriesAreIndependent: false, aggregation: {performed: false, available: false, compatible: false, reasons: []}, resultAuthority: "existing-investigation-and-final-only"};
@@ -655,11 +679,13 @@ export function compareLineage(dirArg: string, options: {attempts?: string[]; ca
     if (result.status !== "ok" || result.rows.some(row => row.state !== "available")) reasons.add("source-unavailable");
     if (values.some(value => value.status !== "succeeded")) reasons.add("non-successful-outcomes-retained");
     if (new Set(values.map(value => value.protocolHash)).size > 1) reasons.add("protocol-mismatch");
-    if (new Set(values.map(value => value.seed)).size > 1) reasons.add("different-seeds");
+    if (new Set(values.map(value => value.seed)).size < values.length) reasons.add("duplicate-seeds");
     if (values.some(value => value.retryOf !== null) || new Set(values.map(value => value.sampleGroup)).size < values.length) reasons.add("retries-or-repeated-samples-not-independent");
     if (new Set(values.map(value => canonical(value.metrics.map(metric => [metric.name, metric.unit]).sort()))).size > 1) reasons.add("incompatible-metrics");
     if (!values.length || values.some(value => !value.metrics.length)) reasons.add("metrics-unavailable");
-    result.aggregation = {performed: false, available: false, compatible: reasons.size === 0, reasons: [...reasons].sort()};
+    result.aggregation = options.aggregate && reasons.size === 0
+      ? {performed: true, available: true, compatible: true, reasons: [], metrics: summarizeMetrics(values)}
+      : {performed: false, available: false, compatible: reasons.size === 0, reasons: [...reasons].sort()};
     const after = capture(dir); if (after.hash !== source.hash || after.ledgerPosition !== source.ledgerPosition) fail("source-changed");
     if (Buffer.byteLength(JSON.stringify(result)) > PROVENANCE_PAGE_BYTES) fail("comparison-page-capped", true);
     return result;

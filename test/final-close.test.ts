@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import * as ops from "../src/commands.ts";
 import { readProtocol, protocolHash, designBinding, frozenProtocol, inputsForRun, type Protocol } from "../src/exp/protocol.ts";
-import { finalGateBinding, requireFinalInputs, finalResultPath } from "../src/exp/final.ts";
+import { finalGateBinding, requireFinalInputs, finalResultPath, readClosedFinal } from "../src/exp/final.ts";
 import { investigateResultPath } from "../src/exp/investigate.ts";
 import { ablateResultPath } from "../src/exp/ablate.ts";
 import { runAttempt, reconcileAttempts, type AttemptStatus } from "../src/exp/attempts.ts";
@@ -21,13 +21,14 @@ function attempt(dir: string, frozen: string, seed: number, value: number, optio
   writeFileSync(join(folder, `${id}.json`), JSON.stringify({ v: 1, id, studyId: openStudy(dir).study.id, run, commit: frozen, seed, protocolHash: protocolHash(protocol), protocol: inputs === undefined ? protocol : frozenProtocol(protocol), ...(inputs === undefined ? {} : { verifiedInputs: inputs }), executor: {}, stages: {}, stage: "evaluator", status: options.status ?? "succeeded", startedAt: "2030-01-01T00:00:00Z", sealBinding: options.seal ?? designBinding(dir), ...(finalBinding ? { finalBinding, finalWinner: requireFinalInputs(dir).winner } : {}), ...(options.retryOf ? { retryOf: options.retryOf } : {}), metrics: [{ name: "score", value, unit: "points", provenance: "ares-observed" }], outputs: [] }));
   appendEvent(dir, actor, "attempt.started", { id, run, commit: frozen, seed }); return id;
 }
-async function setup(direction = "max", ablate = false, inputs?: Protocol["inputs"]) {
+async function setup(direction = "max", ablate = false, inputs?: Protocol["inputs"], maxPValue?: number) {
   const dir = tempDir(); ops.init(dir, { question: "synthetic", mode: "experiment" }, ctx);
   mkdirSync(join(dir, "task", "evaluator"), { recursive: true }); writeFileSync(join(dir, "task", "task.md"), "synthetic"); writeFileSync(join(dir, "task", "evaluator", "run"), "synthetic");
-  await ops.protocol(dir, { v: 1, method: "synthetic", ...(inputs ? { inputs } : {}), candidate: { image: `fixture@sha256:${"a".repeat(64)}`, command: ["candidate"] }, evaluator: { image: `fixture@sha256:${"b".repeat(64)}`, command: ["evaluator"] }, metrics: [{ name: "score", unit: "points", direction }], seeds: [1, 2, 3, 4], limits: { cpus: 1, memoryMb: 64, pidsLimit: 32, wallSeconds: 60, gpus: 0 }, network: "none", budget: { maxAttempts: 100, maxWallHours: 1, maxGpuHours: 0 } }, ctx);
+  await ops.protocol(dir, { v: 1, method: "synthetic", ...(inputs ? { inputs } : {}), candidate: { image: `fixture@sha256:${"a".repeat(64)}`, command: ["candidate"] }, evaluator: { image: `fixture@sha256:${"b".repeat(64)}`, command: ["evaluator"] }, metrics: [{ name: "score", unit: "points", direction }], seeds: maxPValue === undefined ? [1, 2, 3, 4] : [1, 2, 3, 4, 5], limits: { cpus: 1, memoryMb: 64, pidsLimit: 32, wallSeconds: 60, gpus: 0 }, network: "none", budget: { maxAttempts: 100, maxWallHours: 1, maxGpuHours: 0 } }, ctx);
   await ops.finalSeeds(dir, { v: 1, seeds: [3, 4] }, ctx);
-  await ops.selection(dir, { v: 1, run: "investigate", metric: "score", baseline: { commit: BASE }, minSeeds: 2, minDelta: 1 }, ctx);
-  for (const seed of [1, 2]) { attempt(dir, BASE, seed, 10, { run: "investigate" }); attempt(dir, WIN, seed, direction === "max" ? 12 : 8, { run: "investigate" }); }
+  await ops.selection(dir, { v: maxPValue === undefined ? 1 : 2, run: "investigate", metric: "score", baseline: { commit: BASE }, minSeeds: 2, minDelta: 1,
+    ...(maxPValue === undefined ? {} : { maxPValue }) }, ctx);
+  for (const seed of maxPValue === undefined ? [1, 2] : [1, 2, 5]) { attempt(dir, BASE, seed, 10, { run: "investigate" }); attempt(dir, WIN, seed, direction === "max" ? 12 : 8, { run: "investigate" }); }
   await ops.investigateClose(dir, ctx);
   if (ablate) await ops.ablateAdd(dir, { id: "without", commit: ABL, removes: "Synthetic component" }, ctx);
   return dir;
@@ -196,4 +197,18 @@ test("held-out input verification and mounts follow the run on both attempt stag
   const changed = await reconcileAttempts(dir, attemptCtx);
   const evaluator = fake.containers.get(changed.find(row => row.id === final.id)!.stages.evaluator!.containerName!)!;
   for (const container of [candidate, evaluator]) expect(container.args).toContain("type=bind,src=/synthetic/held-out,dst=/in/sealed,readonly");
+});
+
+test("final close uses the cutoff on held-out pairs and binds an explicit seed", async () => {
+  const dir = await setup("max", false, undefined, 0.25);
+  await approve(dir);
+  decisive(dir);
+  const cli = await run(["final", "close", dir, "--bootstrap-seed", "349", "--json"], {}, ctx);
+  expect(cli.code).toBe(0);
+  const result = JSON.parse(cli.text);
+  expect(result).toMatchObject({ status: "not_qualified", reason: "insignificant", stats: {
+    pairedSeeds: 2, ci95: null, pValue: null, reason: "insufficient-seeds", seed: 349,
+  } });
+  expect(await createAresMcp({}, ctx.http).handlers.ares_final_close!({ study: dir, bootstrapSeed: 349 })).toEqual(result);
+  expect(readClosedFinal(dir).result).toEqual(result);
 });

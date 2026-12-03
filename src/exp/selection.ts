@@ -9,10 +9,10 @@ interface SelectionFields { run: string; metric: string; baseline: { commit: str
 interface Guard { metric: string; maxRegression: number }
 interface CostRule { metric: string; free: number; perUnit: number }
 export type Selection = SelectionFields & (
-  { v: 1 } | { v: 2; guards?: Guard[]; cost?: CostRule; calibration?: { sha256: string } }
+  { v: 1 } | { v: 2; guards?: Guard[]; cost?: CostRule; calibration?: { sha256: string }; maxPValue?: number }
 );
 const V1_FIELDS = ["v", "run", "metric", "baseline", "minSeeds", "minDelta"];
-const V2_FIELDS = [...V1_FIELDS, "guards", "cost", "calibration"];
+const V2_FIELDS = [...V1_FIELDS, "guards", "cost", "calibration", "maxPValue"];
 
 function nonnegative(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error(`${field}: finite number >= 0 required`);
@@ -20,7 +20,7 @@ function nonnegative(value: unknown, field: string): number {
 }
 
 function v2Fields(raw: Record<string, unknown>, protocol: Protocol, primary: string) {
-  const fields: Pick<Extract<Selection, { v: 2 }>, "guards" | "cost" | "calibration"> = {};
+  const fields: Pick<Extract<Selection, { v: 2 }>, "guards" | "cost" | "calibration" | "maxPValue"> = {};
   if (Object.hasOwn(raw, "guards")) {
     if (!Array.isArray(raw.guards) || raw.guards.length > 8) throw new Error("selection.guards: array of at most eight guards required");
     const seen = new Set<string>([primary]);
@@ -45,6 +45,12 @@ function v2Fields(raw: Record<string, unknown>, protocol: Protocol, primary: str
     onlyKeys(raw.calibration, ["sha256"], "selection.calibration");
     if (typeof raw.calibration.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw.calibration.sha256)) throw new Error("selection.calibration.sha256: lowercase SHA-256 required");
     fields.calibration = { sha256: raw.calibration.sha256 };
+  }
+  if (Object.hasOwn(raw, "maxPValue")) {
+    if (typeof raw.maxPValue !== "number" || !(raw.maxPValue > 0 && raw.maxPValue <= 1)) {
+      throw new Error("selection.maxPValue: finite number in (0, 1] required");
+    }
+    fields.maxPValue = raw.maxPValue;
   }
   return fields;
 }
@@ -156,4 +162,9 @@ export function evaluateSelectionConstraints(
     if (growth > 0 && growth > allowedGrowth) result.reason ??= "cost-rule";
   }
   return result;
+}
+
+/** Only a v2 rule with an explicit cutoff makes paired significance binding. */
+export function rejectsPValue(rule: Selection, pValue: number | null): boolean {
+  return rule.v === 2 && rule.maxPValue !== undefined && (pValue === null || pValue > rule.maxPValue);
 }

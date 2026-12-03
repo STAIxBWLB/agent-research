@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { assertWritable, commit, openStudy, plain, readLedger, readTextBounded, requireExperiment, sha256, type Actor, type LedgerEvent } from "../study.ts";
 import { attemptEligible, listAttempts, type Attempt, type AttemptStatus } from "./attempts.ts";
 import { protocolHash, readProtocol } from "./protocol.ts";
-import { evaluateSelectionConstraints, observedMetric, readSelection, sampleMean, selectionHash, type ConstraintResult } from "./selection.ts";
+import { evaluateSelectionConstraints, observedMetric, readSelection, rejectsPValue, sampleMean, selectionHash, type ConstraintResult } from "./selection.ts";
+import { pairedComparisonStats, validateBootstrapSeed, type PairedComparisonStats } from "../stats/paired.ts";
 import { readBoundCalibration } from "./calibrate.ts";
 
 export const INVESTIGATE_BYTES = 1_048_576;
@@ -16,10 +17,11 @@ export interface Sample { seed: number; attempt: string; value: number }
 export interface CommitResult extends Omit<ConstraintResult, "reason"> {
   commit: string; idea?: string; attempts: Record<AttemptStatus, string[]>; perSeed: Sample[];
   pairedSeeds: number[]; pairs: { seed: number; attempt: string; baselineAttempt: string; value: number; baselineValue: number }[];
-  mean: number | null; baselineMean: number | null; delta: number | null; eligible: boolean; reason: string;
+  mean: number | null; baselineMean: number | null; delta: number | null; eligible: boolean; reason: string; stats?: PairedComparisonStats;
 }
 export interface InvestigateResult {
   v: 1; run: string; ruleSha256: string; protocolHash: string; inputsSha256: string;
+  bootstrapSeed?: number;
   metric: { name: string; unit: string; direction: "max" | "min" };
   baseline: CommitResult; candidates: CommitResult[];
   totals: { attempts: number; byStatus: Record<AttemptStatus, number>; countedSuccesses: number; excluded: number };
@@ -76,8 +78,10 @@ export function inputs(dirArg: string) {
   const reserved = readFinalSeeds(dir, protocol)?.seeds ?? [], reservedSha = finalSeedsHash(dir, protocol);
   return { dir, protocol, rule, ruleSha, events, cutoff, hash, metric, attempts, reserved, reservedSha };
 }
-export function calculate(input: InvestigationInputs): InvestigateResult {
+export function calculate(input: InvestigationInputs, bootstrapSeed?: number): InvestigateResult {
   const { rule, ruleSha, events, cutoff, hash, metric, attempts, protocol, reserved, reservedSha } = input;
+  if (bootstrapSeed !== undefined) validateBootstrapSeed(bootstrapSeed);
+  const withStats = bootstrapSeed !== undefined || (rule.v === 2 && rule.maxPValue !== undefined);
   const ideas = foldIdeas(events), owners = new Map<string, string>();
   // The journal enforces exactly one idea owner for any associated commit.
   for (const idea of ideas) for (const commit of idea.commits) owners.set(commit, idea.id);
@@ -131,6 +135,10 @@ export function calculate(input: InvestigationInputs): InvestigateResult {
       Object.assign(row, details);
       if (reason) row.reason = reason;
     }
+    if (withStats) {
+      row.stats = pairedComparisonStats(paired.pairs, metric.direction, ruleSha, bootstrapSeed);
+      if (row.reason === "eligible" && rejectsPValue(rule, row.stats.pValue)) row.reason = "insignificant";
+    }
     row.eligible = row.reason === "eligible";
   }
   const eligible = candidates.filter(row => row.eligible).sort((a, b) => b.delta! - a.delta!);
@@ -138,12 +146,12 @@ export function calculate(input: InvestigationInputs): InvestigateResult {
   if (!baseline.perSeed.length) reason = "no-baseline";
   else if (!baseline.eligible) reason = "baseline-seeds";
   else if (!candidates.some(row => row.pairedSeeds.length >= rule.minSeeds)) reason = "no-candidate";
-  else if (!eligible.length) reason = candidates.some(row => /^(?:guard[-:]|cost-)/.test(row.reason)) ? "constraints" : "below-margin";
+  else if (!eligible.length) reason = candidates.some(row => row.reason === "insignificant" || /^(?:guard[-:]|cost-)/.test(row.reason)) ? "constraints" : "below-margin";
   else if (eligible.length > 1 && eligible[0]!.delta === eligible[1]!.delta) reason = "tie";
   else { const row = eligible[0]!; winner = { commit: row.commit, ...(row.idea !== undefined ? { idea: row.idea } : {}), attempts: row.pairs.map(p => p.attempt), mean: row.mean!, delta: row.delta! }; }
   const calibration = rule.v === 2 ? readBoundCalibration(input.dir, rule, protocol) : undefined;
   const result: InvestigateResult = {
-    v: 1, run: rule.run, ruleSha256: ruleSha, protocolHash: hash,
+    v: 1, run: rule.run, ruleSha256: ruleSha, protocolHash: hash, ...(bootstrapSeed === undefined ? {} : { bootstrapSeed }),
     inputsSha256: sha256(canonical({ ruleSha, protocolHash: hash, ...(reservedSha !== undefined ? { finalSeedsSha256: reservedSha } : {}), cutoff, ideas: sha256(canonical(ideas)), attempts: ordered.map(a => ({ record: sha256(canonical(a)), start: starts.get(a.id)?.index ?? null })) })),
     metric, baseline, candidates, totals: { attempts: attempts.length, byStatus, countedSuccesses: [...rows.values()].reduce((n, r) => n + r.perSeed.length, 0), excluded: excluded.length }, excluded,
     winner, ...(reason ? { reason } : {}), ...(calibration === undefined ? {} : { calibration }),
@@ -162,18 +170,27 @@ function previousResult(file: string): string | undefined {
   if (!plain(value) || value.v !== 1) throw new Error("investigate result: unsupported version; use an ares version that supports this result, keeping investigate.json unchanged");
   return text;
 }
-export function showInvestigation(dirArg: string): InvestigateResult {
-  const input = inputs(dirArg); previousResult(investigateResultPath(input.dir, input.rule.run)); return calculate(input);
+/** Advisory statistics do not change default close bytes or the downstream gates that bind them. */
+function withAdvisoryStats(result: InvestigateResult): InvestigateResult {
+  for (const row of result.candidates) if (!row.stats) {
+    const pairs = row.pairs.map(({ value, baselineValue }) => ({ value, referenceValue: baselineValue }));
+    row.stats = pairedComparisonStats(pairs, result.metric.direction, result.ruleSha256);
+  }
+  return result;
+}
+export function showInvestigation(dirArg: string, bootstrapSeed?: number): InvestigateResult {
+  const input = inputs(dirArg); previousResult(investigateResultPath(input.dir, input.rule.run));
+  return withAdvisoryStats(calculate(input, bootstrapSeed));
 }
 /** Caller holds the study lock; every refusal precedes the single file/event commit. */
-export function closeInvestigation(dirArg: string, actor: Actor): InvestigateResult {
+export function closeInvestigation(dirArg: string, actor: Actor, bootstrapSeed?: number): InvestigateResult {
   const input = inputs(dirArg);
   requireCopilotAccept(input.dir, "hypotheses");
   const file = investigateResultPath(input.dir, input.rule.run), previous = previousResult(file);
   if (input.attempts.some(a => a.status === "running")) throw new Error("investigate close: an attempt in the selected run is running; run ares attempt reconcile before closing");
-  const result = calculate(input), text = JSON.stringify(result, null, 2) + "\n";
+  const result = calculate(input, bootstrapSeed), text = JSON.stringify(result, null, 2) + "\n";
   if (previous !== text) commit(input.dir, [[file, text, INVESTIGATE_BYTES]], [{ actor, type: "investigate.closed", data: { run: input.rule.run, sha256: sha256(text), ruleSha256: input.ruleSha, winner: result.winner?.commit ?? null } }]);
-  return result;
+  return withAdvisoryStats(result);
 }
 
 
@@ -185,7 +202,8 @@ export function readClosedInvestigation(dirArg: string): { result: InvestigateRe
   if (text === undefined) throw new Error("investigate result: not closed; run ares investigate close before the next phase");
   const hash = sha256(text), receipt = input.events.findLast(e => e.type === "investigate.closed" && e.data.run === input.rule.run);
   if (!receipt || receipt.data.sha256 !== hash) throw new Error("investigate result: bytes do not match the latest close receipt; run ares investigate close to restore the committed result");
-  const result = calculate(input);
+  const { bootstrapSeed } = JSON.parse(text) as InvestigateResult;
+  const result = calculate(input, bootstrapSeed);
   if (text !== JSON.stringify(result, null, 2) + "\n") throw new Error("investigate result: stale inputs; run ares investigate close again before the next phase");
   return { result, sha256: hash };
 }

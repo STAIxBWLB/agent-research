@@ -6,7 +6,7 @@ import { run } from "../src/cli.ts";
 import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
 import { validArguments } from "../src/mcp.ts";
 import { protocolHash, readProtocol } from "../src/exp/protocol.ts";
-import { investigateResultPath } from "../src/exp/investigate.ts";
+import { investigateResultPath, readClosedInvestigation } from "../src/exp/investigate.ts";
 import { appendEvent, openStudy, readLedger, sha256 } from "../src/study.ts";
 import { fakeHttp, tempDir } from "./helpers.ts";
 
@@ -64,12 +64,13 @@ test("v1 keeps its result bytes and v2 without optional criteria makes the same 
   }
   const closed = await ops.investigateClose(original, ctx);
   const bytes = readFileSync(investigateResultPath(original, "investigate"), "utf8");
-  expect(bytes).toBe(JSON.stringify(closed, null, 2) + "\n");
+  expect(bytes).toBe(JSON.stringify(readClosedInvestigation(original).result, null, 2) + "\n");
   // Generated from the identical synthetic study on the last pre-v2 main.
   expect(sha256(bytes)).toBe("2897e42c50167d909a5e0a81b6b69b5e649c0ff3904a50d7bf9ab31ac21f814e");
   expect(bytes).not.toMatch(/guardDeltas|calibration|allowedGrowth/);
-  const { ruleSha256: _r1, inputsSha256: _i1, ...expected } = closed;
-  const { ruleSha256: _r2, inputsSha256: _i2, ...actual } = ops.investigateShow(extended);
+  await ops.investigateClose(extended, ctx);
+  const { ruleSha256: _r1, inputsSha256: _i1, ...expected } = readClosedInvestigation(original).result;
+  const { ruleSha256: _r2, inputsSha256: _i2, ...actual } = readClosedInvestigation(extended).result;
   expect(actual).toEqual(expected);
   expect(await ops.investigateClose(original, ctx)).toEqual(closed);
   expect(readFileSync(investigateResultPath(original, "investigate"), "utf8")).toBe(bytes);

@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ops from "../src/commands.ts";
 import { protocolHash, readProtocol } from "../src/exp/protocol.ts";
-import { investigateResultPath } from "../src/exp/investigate.ts";
-import { appendEvent, openStudy, readLedger } from "../src/study.ts";
+import { investigateResultPath, readClosedInvestigation } from "../src/exp/investigate.ts";
+import { appendEvent, openStudy, readLedger, sha256 } from "../src/study.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
 import type { AttemptStatus } from "../src/exp/attempts.ts";
@@ -155,4 +155,50 @@ test("different paired seed sets rank by direction-adjusted delta, and equal del
   const tied = await setup("max", 1, 1); baseline(tied, [100, 0]);
   attempt(tied, BETTER, 1, 101); attempt(tied, OTHER, 2, 1);
   expect(ops.investigateShow(tied).reason).toBe("tie"); expect(ops.investigateShow(tied).winner).toBeNull();
+});
+
+test("paired statistics are advisory by default and preserve old selection and close bytes", async () => {
+  const dir = await setup("max", 2, 1);
+  baseline(dir, [10, 10, 10]);
+  for (const [i, value] of [12, 14, 16].entries()) attempt(dir, BETTER, i + 1, value);
+  const shown = ops.investigateShow(dir);
+  expect(shown.ruleSha256).toBe(sha256(JSON.stringify(rule(), null, 2) + "\n"));
+  expect(shown.candidates[0]?.stats).toMatchObject({ pairedSeeds: 3, pValue: 0.25, method: "exact-sign-flip" });
+  expect(shown.winner?.commit).toBe(BETTER);
+  expect(await ops.investigateClose(dir, ctx)).toEqual(shown);
+  const stored = readClosedInvestigation(dir);
+  expect(stored.result.candidates[0]?.stats).toBeUndefined();
+  expect(stored.sha256).toBe(sha256(readFileSync(investigateResultPath(dir, "investigate"))));
+
+  const server = createAresMcp({}, ctx.http);
+  const seed = 0xffffffff;
+  const cli = await run(["investigate", "show", dir, "--bootstrap-seed", String(seed), "--json"], {}, ctx);
+  const report = await server.handlers.ares_investigate_show!({ study: dir, bootstrapSeed: seed });
+  expect(JSON.parse(cli.text)).toEqual(report);
+  expect(await server.handlers.ares_investigate_close!({ study: dir, bootstrapSeed: seed })).toEqual(report);
+  expect(readClosedInvestigation(dir).result.candidates[0]?.stats?.seed).toBe(seed);
+});
+
+test("v2 maxPValue rejects a positive noisy or undersampled candidate and edits reopen design", async () => {
+  const dir = await setup("max", 2, 1);
+  const selection = { ...rule(), v: 2, maxPValue: 0.05 };
+  await ops.selection(dir, selection, ctx);
+  await ops.gateDecide(dir, "design", "approve", undefined, ctx);
+  baseline(dir, [10, 10, 10]);
+  for (const [i, value] of [9, 12, 16].entries()) attempt(dir, BETTER, i + 1, value);
+  for (const seed of [1, 2]) attempt(dir, OTHER, seed, 13);
+  const result = await ops.investigateClose(dir, ctx);
+  expect(result).toMatchObject({ winner: null, reason: "constraints" });
+  expect(result.candidates).toMatchObject([
+    { reason: "insignificant", eligible: false, stats: { pairedSeeds: 3, pValue: 0.5 } },
+    { reason: "insignificant", eligible: false, stats: { pairedSeeds: 2, pValue: null, reason: "insufficient-seeds" } },
+  ]);
+  expect(readClosedInvestigation(dir).result).toEqual(result);
+  expect(ops.gateList(dir).find(row => row.gate === "design")?.state).toBe("approved");
+  await ops.selection(dir, { ...selection, maxPValue: 0.5 }, ctx);
+  expect(ops.gateList(dir).find(row => row.gate === "design")?.state).toBe("pending");
+  for (const cutoff of [0, -0.1, 1.1, null, "0.05"]) {
+    await expect(ops.selection(dir, { ...selection, maxPValue: cutoff }, ctx)).rejects.toThrow("selection.maxPValue");
+  }
+  await expect(ops.selection(dir, { ...selection, v: 1 }, ctx)).rejects.toThrow("maxPValue");
 });

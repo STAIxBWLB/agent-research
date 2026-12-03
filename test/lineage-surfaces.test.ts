@@ -71,6 +71,16 @@ test("lineage surfaces reject partial roots and conflicting, empty or oversized 
   expect(readBytesBounded(join(f.dir, "ledger.jsonl"), LEDGER_BYTES)).toEqual(before);
 });
 
+test("lineage aggregate flag and MCP option return the same descriptive metrics", async () => {
+  const f = await provenanceFixture(), server = client(f), attempts = [f.ids.baselineAttempt, f.ids.finalWinnerAttempt];
+  const expected = compareLineage(f.dir, {attempts, aggregate: true});
+  const cli = await run(["lineage", "compare", f.dir, "--attempts", attempts.join(","), "--aggregate", "--json"], {}, {http: f.ctx.http});
+  expect(cli.code).toBe(0);
+  expect(JSON.parse(cli.text)).toEqual(expected);
+  expect(await server.handlers.ares_lineage_compare!({study: f.dir, attempts, aggregate: true})).toEqual(expected);
+  expect(expected.aggregation).toMatchObject({available: true, metrics: {score: {n: 2}}});
+});
+
 test("manifest discovery marks both tools local read-only and schemas bound their structured inputs", () => {
   for (const name of ["ares_lineage_show", "ares_lineage_compare"]) {
     const entry = tool(name); expect(entry.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false, destructiveHint: false });
@@ -83,6 +93,8 @@ test("manifest discovery marks both tools local read-only and schemas bound thei
   expect(validArguments({ study, root: { v: 1, tool: "ares", projectKey: "synthetic", kind: "attempt", id: "a".repeat(16) }, cursor: "opaque" }, show)).toBe(true);
   for (const root of [{ kind: "attempt", id: "a" }, { v: 2, tool: "ares", projectKey: "synthetic", kind: "attempt", id: "a" }, { v: 1, tool: "ares", projectKey: "synthetic", kind: "unknown", id: "a" }]) expect(validArguments({ study, root }, show)).toBe(false);
   expect(validArguments({ study, attempts: ["a".repeat(16)] }, compare)).toBe(true);
+  expect(validArguments({ study, attempts: ["a".repeat(16)], aggregate: true }, compare)).toBe(true);
+  expect(validArguments({ study, attempts: ["a".repeat(16)], aggregate: "true" }, compare)).toBe(false);
   expect(validArguments({ study, candidates: ["a".repeat(40)] }, compare)).toBe(true);
   for (const attempts of [[], Array(9).fill("a".repeat(16)), ["x".repeat(17)]]) expect(validArguments({ study, attempts }, compare)).toBe(false);
 });

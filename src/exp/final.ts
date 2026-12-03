@@ -5,7 +5,8 @@ import { readDesign, readProtocol, type ProtocolDefinition as Protocol } from ".
 import { attemptEligible, listAttempts, type Attempt, type AttemptStatus } from "./attempts.ts";
 import { ablateResultPath, ABLATE_BYTES, foldAblations, readClosedAblate } from "./ablate.ts";
 import { INVESTIGATE_BYTES, investigateResultPath, metricValue, pairSamples, readClosedInvestigation, type PairedSamples, type Sample } from "./investigate.ts";
-import { evaluateSelectionConstraints, readSelection, type ConstraintResult } from "./selection.ts";
+import { evaluateSelectionConstraints, readSelection, rejectsPValue, type ConstraintResult } from "./selection.ts";
+import { pairedComparisonStats, validateBootstrapSeed, type PairedComparisonStats } from "../stats/paired.ts";
 
 export interface FinalSeeds { v: 1; seeds: number[] }
 export const FINAL_SEEDS_BYTES = 65_536;
@@ -118,6 +119,7 @@ interface FinalAttempt { id: string; commit: string; seed: number; status: Attem
 export interface FinalResult extends Omit<ConstraintResult, "reason"> {
   v: 1; status: "qualified" | "not_qualified"; reason?: string; winner: string; baseline: string; seeds: number[];
   pairs: PairedSamples["pairs"]; mean: number | null; baselineMean: number | null; delta: number | null;
+  stats?: PairedComparisonStats; bootstrapSeed?: number;
   decisive: FinalAttempt[]; attempts: FinalAttempt[]; investigateSha256: string; ablateSha256?: string; sealBinding: string; inputsSha256: string;
 }
 function canonical(value: unknown): string {
@@ -127,7 +129,8 @@ function canonical(value: unknown): string {
 }
 export function finalResultPath(dir: string): string { return join(dir, "runs", "final", "final.json"); }
 /** Earliest start decides even on failure; newer retries never replace its outcome. */
-function calculateFinal(input: ReturnType<typeof requireFinalInputs>): FinalResult {
+function calculateFinal(input: ReturnType<typeof requireFinalInputs>, bootstrapSeed?: number): FinalResult {
+  if (bootstrapSeed !== undefined) validateBootstrapSeed(bootstrapSeed);
   const attempts = listAttempts(input.dir, { run: "final" }).attempts;
   if (attempts.some(a => a.status === "running")) throw new Error("final close: a final attempt is running; run ares attempt reconcile before closing");
   const events = readLedger(input.dir);
@@ -154,6 +157,8 @@ function calculateFinal(input: ReturnType<typeof requireFinalInputs>): FinalResu
     return [{ seed, attempt: a.id, value: metricValue(a, input.investigate.result.metric) }];
   });
   const paired = pairSamples(samples(input.winner), samples(input.baseline), input.investigate.result.metric.direction, input.winner);
+  const stats = bootstrapSeed !== undefined || (input.rule.v === 2 && input.rule.maxPValue !== undefined)
+    ? pairedComparisonStats(paired.pairs, input.investigate.result.metric.direction, input.investigate.result.ruleSha256, bootstrapSeed) : undefined;
   let details: Omit<ConstraintResult, "reason"> = {};
   if (!reason) {
     if (paired.delta === null || paired.delta <= 0 || paired.delta < input.rule.minDelta) reason = "below-margin";
@@ -166,16 +171,21 @@ function calculateFinal(input: ReturnType<typeof requireFinalInputs>): FinalResu
       details = measurements;
     }
   }
+  if (!reason && stats && rejectsPValue(input.rule, stats.pValue)) reason = "insignificant";
   const result: FinalResult = { v: 1, status: reason ? "not_qualified" : "qualified", ...(reason ? { reason } : {}), winner: input.winner, baseline: input.baseline, seeds: input.final.seeds, pairs: paired.pairs, mean: paired.mean, baselineMean: paired.referenceMean, delta: paired.delta, decisive, attempts: rows, investigateSha256: input.investigate.sha256, ...(input.ablate ? { ablateSha256: input.ablate.sha256 } : {}), sealBinding: input.design.binding,
-    inputsSha256: sha256(canonical({ binding: input.binding, attempts: ordered.map(a => ({ record: sha256(canonical(a)), start: starts.get(a.id)?.index ?? null })) })), ...details };
+    inputsSha256: sha256(canonical({ binding: input.binding, attempts: ordered.map(a => ({ record: sha256(canonical(a)), start: starts.get(a.id)?.index ?? null })) })), ...details,
+    ...(stats === undefined ? {} : { stats }), ...(bootstrapSeed === undefined ? {} : { bootstrapSeed }) };
   const text = JSON.stringify(result, null, 2) + "\n"; assertWritable(text, FINAL_RESULT_BYTES, "final result; archive the study and start a new bounded run");
   return result;
 }
 /** Caller holds the study lock; calculation and output bytes are shared with the read-only closed reader. */
-export function closeFinal(dirArg: string, actor: Actor): FinalResult {
+export function closeFinal(dirArg: string, actor: Actor, bootstrapSeed?: number): FinalResult {
   const input = requireFinalInputs(dirArg), file = finalResultPath(input.dir), old = resultBytes(file, FINAL_RESULT_BYTES, "final");
-  const result = calculateFinal(input), text = JSON.stringify(result, null, 2) + "\n";
+  const result = calculateFinal(input, bootstrapSeed), text = JSON.stringify(result, null, 2) + "\n";
   if (old !== text) commit(input.dir, [[file, text, FINAL_RESULT_BYTES]], [{ actor, type: "final.closed", data: { sha256: sha256(text), status: result.status, investigateSha256: result.investigateSha256 } }]);
+  if (!result.stats) {
+    result.stats = pairedComparisonStats(result.pairs, input.investigate.result.metric.direction, input.investigate.result.ruleSha256);
+  }
   return result;
 }
 /** Only the exact currently computable result, under current gate approval, is a closed source. */
@@ -184,7 +194,8 @@ export function readClosedFinal(dirArg: string): { result: FinalResult; sha256: 
   if (text === undefined) throw new Error("final result: not closed; run ares final close before using final results");
   const hash = sha256(text), receipt = readLedger(input.dir).findLast(event => event.type === "final.closed");
   if (!receipt || receipt.data.sha256 !== hash) throw new Error("final result: bytes disagree with the latest close receipt; run ares final close again");
-  const result = calculateFinal(input);
+  const { bootstrapSeed } = JSON.parse(text) as FinalResult;
+  const result = calculateFinal(input, bootstrapSeed);
   if (text !== JSON.stringify(result, null, 2) + "\n") throw new Error("final result: stale inputs; approve current final inputs and run ares final close again");
   return { result, sha256: hash };
 }

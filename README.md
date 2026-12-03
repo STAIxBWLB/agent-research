@@ -304,7 +304,11 @@ Run `ares selection calibrate experiment --from-run baseline --json` (MCP `ares_
 
 `investigate show` is read-only. Counting uses the selected run, current protocol hash and `attempt.started` ledger order after the latest recorded `selection.set`. Only the earliest successful attempt per commit/seed counts. Later successes, other-protocol, before-selection, undeclared-seed and missing-start attempts are listed with reasons; failed, cancelled, unknown and excluded records remain in run totals. Labels do not choose the baseline, its commit in the rule does.
 
-Each candidate compares its mean primary metric against the baseline on their shared successful seeds. It needs at least `minSeeds` pairs, a direction-adjusted delta strictly above zero and at least `minDelta`. Eligible candidates rank by paired delta, not raw mean, because paired seed sets can differ. An exact best-delta tie yields no winner. Other no-winner reasons are `no-baseline`, `baseline-seeds`, `no-candidate`, `below-margin` and `constraints` for guard or cost rejection. Means are descriptive, with no significance test.
+Each candidate compares its mean primary metric against the baseline on their shared successful seeds. It needs at least `minSeeds` pairs, a direction-adjusted delta strictly above zero and at least `minDelta`. Eligible candidates rank by paired delta, not raw mean, because paired seed sets can differ. An exact best-delta tie yields no winner. Other no-winner reasons are `no-baseline`, `baseline-seeds`, `no-candidate`, `below-margin` and `constraints` for guard, cost or significance rejection. Candidate rows include `stats` with the number of shared seeds, a paired 95% percentile bootstrap interval from 2,000 draws, a two-sided sign-flip p-value, the method and seed. The p-value is exact through 20 pairs and uses 2,000 Monte Carlo draws above that. Fewer than three pairs yield a null interval and p-value. Final close reports the same statistics on the reserved pairs.
+
+Selection v2 can set `maxPValue` in (0, 1]. A candidate that otherwise qualifies is marked `insignificant` when its p-value is missing or above the cutoff. The rule also applies to final qualification. Editing the cutoff reopens design approval. With the cutoff omitted, the paired statistics are advisory and winner rules stay the same.
+
+The default bootstrap seed comes from the selection digest. Pass `--bootstrap-seed N` to investigate show, investigate close or final close to use an explicit uint32 (MCP `bootstrapSeed`). Default close receipts keep their existing format when the selection has no cutoff. A close with an explicit seed or cutoff stores the statistics with its receipt.
 
 Close refuses while any attempt in the selected run is running, including excluded attempts. It writes `runs/<run>/investigate.json` and `investigate.closed` together. The timestamp-free result includes rule/input hashes, baseline/candidate rows, paired values and means, exclusions, totals and a winner or `null` with its reason. Closing unchanged inputs writes nothing. Show/close starts no attempt, Docker process or hub; the tests use synthetic offline records.
 
@@ -697,9 +701,9 @@ A ready hub node records its unit's child task id and waits for that task's appr
 
 Read local execution references and their recorded relationships with `ares lineage show <dir> --json`. Focus the read with `--root KIND --id ID`; optional `--revision REV` and `--sha256 HASH` preserve the exact source address. The CLI supplies the current study's project key. `--cursor CURSOR` continues the same source snapshot; restart from the first page after source bytes change. Pages contain at most 100 nodes, 200 edges and 256 KiB, with explicit unavailable, changed or capped results instead of a claim of complete provenance.
 
-`ares lineage compare <dir> --attempts ID,... --json` selects up to eight existing attempts. Alternatively, `--candidates COMMIT,...` selects up to eight full commits from the closed investigation. The flags are mutually exclusive. Rows retain failed and unknown outcomes, retry relationships, original metrics and source hashes. Retries are not independent samples. The result exposes `aggregation.compatible` and its reasons, with `aggregation.available: false` even for compatible rows. Comparison performs no new arithmetic aggregation and supplies no new winner or verdict; current closed investigation, selection and fresh final results remain the authorities.
+`ares lineage compare <dir> --attempts ID,... --json` selects up to eight existing attempts. Alternatively, `--candidates COMMIT,...` selects up to eight full commits from the closed investigation. The flags are mutually exclusive. Rows retain failed and unknown outcomes, retry relationships, original metrics and source hashes. Add `--aggregate` for per-metric count, mean, population standard deviation, minimum and maximum. A compatible selection has successful independent attempts with distinct seeds, a common protocol hash and matching metric names and units. Selecting retries or attempts with reused stages makes aggregation unavailable and reports the reason under `aggregation.reasons`. Winner and verdict authority stays with the closed investigation and final results.
 
-MCP exposes the same reads as `ares_lineage_show({study, root?, cursor?})` and `ares_lineage_compare({study, attempts?, candidates?})`. An MCP root is a local `ExecutionReferenceV1` with `v: 1`, `tool: "ares"`, `projectKey`, `kind`, native `id`, and optional `revision`/`sha256`. Both tools are read-only and closed-world. Reads do not acquire study locks, repair files, read executor output bodies, contact a hub or executor, or start network requests. Source receipts can remain historical or unavailable; an artifact digest is not proof that its bytes are retained. Synthetic fixture checks establish surface parity only, with no measured diagnosis or usability benefit claimed.
+MCP exposes the same reads as `ares_lineage_show({study, root?, cursor?})` and `ares_lineage_compare({study, attempts?, candidates?, aggregate?})`. An MCP root is a local `ExecutionReferenceV1` with `v: 1`, `tool: "ares"`, `projectKey`, `kind`, native `id`, and optional `revision`/`sha256`. Both tools are read-only and closed-world. Reads do not acquire study locks, repair files, read executor output bodies, contact a hub or executor, or start network requests. Source receipts can remain historical or unavailable; an artifact digest is not proof that its bytes are retained. Synthetic fixture checks establish surface parity only, with no measured diagnosis or usability benefit claimed.
 
 ## Evaluation fixtures and treatment evidence
 
@@ -867,7 +871,7 @@ ares harness set <dir> --file PATH|- [--json]
 ares harness show <dir> [--round ID] [--json]
 ares harness import <dir> <round> --file FIXTURE_PATH|- [--json]
 ares lineage show <dir> [--root KIND --id ID --revision REV --sha256 HASH] [--cursor CURSOR] [--json]
-ares lineage compare <dir> (--attempts ID,... | --candidates COMMIT,...) [--json]
+ares lineage compare <dir> (--attempts ID,... | --candidates COMMIT,...) [--aggregate] [--json]
 ares autonomy show <dir> [--json]
 ares autonomy set <dir> <auto|gates|copilot|step> [--phase PHASE] [--json]
 ares lesson propose <dir> --file PATH|- [--json]
@@ -899,13 +903,13 @@ ares idea add <dir> --file PATH|- [--json]
 ares idea categories <dir> --file PATH|- [--json]
 ares idea report <dir> [--run RUN] [--window N] [--json]
 ares idea decide <dir> <id> <refine|pivot> --reason TEXT [--attempts ID[,ID...]] [--commit SHA] [--cause TEXT] [--retry-when TEXT] [--json]
-ares investigate show <dir> [--json]
-ares investigate close <dir> [--json]
+ares investigate show <dir> [--bootstrap-seed N] [--json]
+ares investigate close <dir> [--bootstrap-seed N] [--json]
 ares ablate add <dir> --file PATH|- [--json]
 ares ablate show <dir> [--json]
 ares ablate close <dir> [--json]
 ares posthoc show <dir> [--json]
-ares final close <dir> [--json]
+ares final close <dir> [--bootstrap-seed N] [--json]
 ares final seeds <dir> --file PATH|- [--json]
 ares selection <dir> --file PATH|- [--json]
 ares selection calibrate <dir> --from-run RUN [--null COMMIT] [--z NUMBER] [--json]
@@ -992,7 +996,7 @@ Keys are sent with requests only; they are never written to the study.
 
 ## Not implemented yet
 
-Automatic idea generation, significance tests, automatic manuscript writing/reviewing, LaTeX/PDF builds and venue templates.
+Automatic idea generation, automatic manuscript writing/reviewing, LaTeX/PDF builds and venue templates.
 
 ## MCP transport
 

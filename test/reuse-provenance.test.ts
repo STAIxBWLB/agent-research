@@ -100,7 +100,10 @@ test("exact successful prune receipts preserve disposed source provenance across
   expect(shown.status).toBe("succeeded"); expect(disposed.retention.state).toBe("disposed");
   expect(disposed.retention.proof).toMatchObject({file: "ledger.jsonl", ledgerIndex: eventIndex, recordType: "retention.pruned", fingerprint: preview.fingerprint});
   expect(disposed.retention.proof!.recordSha256).toHaveLength(64);
-  const comparison = compareLineage(f.dir, {attempts: [reused.id]}); expect(comparison.status).toBe("ok");
+  const comparison = compareLineage(f.dir, {attempts: [reused.id], aggregate: true}); expect(comparison.status).toBe("ok");
+  expect(comparison.aggregation).toMatchObject({available: false, compatible: false});
+  expect(comparison.aggregation.reasons).toContain("reused-computation-not-independent");
+  expect(comparison.aggregation).not.toHaveProperty("metrics");
   expect(comparison.rows[0]!.attempts[0]!.reuse!.sources.find(item => item.ref.sha256 === ref.sha256)!.retention).toEqual(disposed.retention);
   const graph = readProvenance(f.dir); expect(graph.status).toBe("ok");
   const edge = graph.edges.find(edge => edge.from.id === reused.id && edge.relation === "reused-artifact" && edge.reuseSource?.ref.sha256 === ref.sha256)!;
