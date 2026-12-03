@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "documents": {
     "README.md": {
-      "verifiedAgainst": "b4f5d56e765796d7714b1d1a3ccf56180ee6b130",
+      "verifiedAgainst": "261353c05cb2af02770beedeb8210280a65bf7ef",
       "paths": [
         "src/",
         "bin/",
@@ -11,7 +11,7 @@
       ]
     },
     "src/playbook.ts": {
-      "verifiedAgainst": "b4f5d56e765796d7714b1d1a3ccf56180ee6b130",
+      "verifiedAgainst": "261353c05cb2af02770beedeb8210280a65bf7ef",
       "paths": [
         "src/"
       ]

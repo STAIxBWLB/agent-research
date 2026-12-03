@@ -1,7 +1,7 @@
 import { applyEntry, EntryRefusal, HOSTS, planEntry, readEntryReceipt, resolveHostPaths, undoEntry, type EntryPlan, type EntryTarget, type RefusalCode } from "@staix/agent-hosts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync } from "node:fs";
 import { sessionCwd, sessionHome } from "./session.ts";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { assertWritable, plain, readBytesBounded, readTextBounded, sha256, writeAtomic } from "./study.ts";
@@ -185,8 +185,10 @@ export function runSetup(target: string, mode: SetupMode, options: { env: NodeJS
   const family = absolute(env.AGENTHUB_HOME?.trim() || join(home, ".agenthub"), "AGENTHUB_HOME");
   const receiptDir = join(family, "research", "setup");
   const targets = target === "all" ? SETUP_TARGETS.filter(name => name !== "agy") : [target as AgentSetupTarget];
-  const paths = resolveHostPaths({ env, home, hosts: targets, redirectManagedProfiles: false,
+  const paths = resolveHostPaths({ env, home, hosts: targets,
     ...(target === "agy" ? { scopes: ["project"], workspaceRoot: absolute(options.cwd ?? sessionCwd(), "cwd") } : {}) });
+  const suitePackages = paths.suiteReceipts && join(dirname(paths.suiteReceipts), "pkgs", "ares");
+  const suiteInstall = suitePackages !== undefined && root.startsWith(suitePackages + sep);
   const report: SetupReport = { mode, applied: false, root, entry: desired, actions: [], notes: target === "all" ? ["all covers user-level clients; run ares setup agy from its workspace separately"] : [] };
   const items = targets.map(host => {
     const format = HOSTS[host].format;
@@ -196,7 +198,13 @@ export function runSetup(target: string, mode: SetupMode, options: { env: NodeJS
     const receiptPath = file ? join(receiptDir, `entry-${sha256(JSON.stringify([file, "ares"]))}.json`) : "";
     const action: SetupAction = { target: host, file, entry, receipt: receiptPath, lock: file ? `${file}.ares-setup.lock` : "", change: "none", receiptChange: "none" };
     const item: HostSetup = { action, selection: { host, paths, name: "ares", receiptDir } };
-    try { inspectHost(item, mode, desired); }
+    try {
+      if (suiteInstall && mode !== "undo") {
+        const nextStep = host === "agy" ? "run asuite sync --hosts agy --workspace . from the workspace" : "run asuite sync";
+        throw new EntryRefusal("suite-managed", `${file}: ares is running from an asuite install, so asuite owns this entry; ${nextStep}`, { file });
+      }
+      inspectHost(item, mode, desired);
+    }
     catch (error) { refuseAction(action, error); }
     report.actions.push(action);
     return item;

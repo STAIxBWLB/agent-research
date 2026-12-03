@@ -14,8 +14,8 @@ function fixture() {
   const env = { HOME: home, AGENTHUB_HOME: family }, options = { env, cwd };
   return { home, family, cwd, env, options };
 }
-function root(version = "9.0.0") {
-  const location = fs.realpathSync(tempDir()); fs.mkdirSync(join(location, "bin"));
+function root(version = "9.0.0", location = fs.realpathSync(tempDir())) {
+  fs.mkdirSync(join(location, "bin"), { recursive: true });
   fs.writeFileSync(join(location, "package.json"), JSON.stringify({ name: "@staix/agent-research", version })); fs.writeFileSync(join(location, "bin", "ares.js"), "// synthetic bootstrap\n"); return location;
 }
 const json = (file: string) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -60,6 +60,56 @@ test("config directory overrides and workspace-local agy stay inside the fake ho
   const f = fixture(), env = { ...f.env, CLAUDE_CONFIG_DIR: join(f.home, "claude-profile"), CODEX_HOME: join(f.home, "codex-profile"), KIMI_CODE_HOME: join(f.home, "kimi-profile"), PI_CODING_AGENT_DIR: join(f.home, "pi-profile"), QWEN_HOME: join(f.home, "qwen-profile"), JCODE_HOME: join(f.home, "jcode-profile") };
   const all = runSetup("all", "apply", { env, cwd: f.cwd }); expect(all.actions[0]!.file).toBe(join(env.CLAUDE_CONFIG_DIR, ".claude.json"));
   const agy = runSetup("agy", "apply", { env, cwd: f.cwd }); expect(agy.actions[0]!.file).toBe(join(f.cwd, ".agents", "mcp_config.json")); expect(json(agy.actions[0]!.file).mcpServers.ares).toEqual(agy.entry);
+});
+
+test.each(["claude", "codex"] as const)("managed Orca %s setup uses the personal config and honors suite ownership", host => {
+  const f = fixture();
+  const orca = join(f.home, "Library", "Application Support", "orca");
+  const claude = host === "claude";
+  const profile = join(orca, claude ? "claude-profiles" : "codex-accounts", "fixture", "home");
+  const env = { ...f.env, [claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"]: profile };
+  const options = { ...f.options, env };
+  const config = claude ? join(f.home, ".claude.json") : join(f.home, ".codex", "config.toml");
+  const profileConfig = join(profile, claude ? ".claude.json" : "config.toml");
+  const profileContents = claude ? "{}" : "# profile copy";
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(profileConfig, profileContents);
+
+  const paths = resolveHostPaths({ home: f.home, env: f.env, hosts: [host] });
+  const plan = planEntry({ host, paths, name: "ares", owner: "asuite", entry: { command: "asuite", args: ["mcp-shim", "ares"] } });
+  const suite = applyEntry(plan, { receiptDir: paths.suiteReceipts! });
+  const before = [config, suite.receipt].map(file => fs.readFileSync(file));
+  for (const mode of ["dry-run", "apply"] as const) {
+    const report = runSetup(host, mode, options);
+    expect(report).toMatchObject({ applied: false, actions: [{ file: config, change: "refused", code: "suite-managed" }] });
+    expect(fs.existsSync(report.actions[0]!.receipt)).toBe(false);
+  }
+  expect([config, suite.receipt].map(file => fs.readFileSync(file))).toEqual(before);
+  fs.unlinkSync(suite.receipt);
+
+  const preview = runSetup(host, "dry-run", options);
+  expect(preview).toMatchObject({ applied: false, actions: [{ file: config, change: "replace" }] });
+  expect(fs.readFileSync(config)).toEqual(before[0]!);
+  const report = runSetup(host, "apply", options);
+  expect(report).toMatchObject({ applied: true, actions: [{ file: config, change: "replace" }] });
+  expect(fs.readFileSync(config, "utf8")).toContain(report.entry.args[1]!);
+  expect(fs.readFileSync(profileConfig, "utf8")).toBe(profileContents);
+});
+
+test.each([
+  ["claude", "run asuite sync"],
+  ["agy", "run asuite sync --hosts agy --workspace . from the workspace"],
+] as const)("a suite installation refuses %s setup even before a suite receipt exists", (host, nextStep) => {
+  const f = fixture();
+  const installRoot = root("9.0.0", join(f.family, "suite", "pkgs", "ares", "9.0.0", "node_modules", "@staix", "agent-research"));
+  for (const mode of ["dry-run", "apply"] as const) {
+    const report = runSetup(host, mode, { ...f.options, root: installRoot });
+    expect(report).toMatchObject({ applied: false, actions: [{ change: "refused", code: "suite-managed" }] });
+    expect(report.actions[0]!.reason).toContain("ares is running from an asuite install");
+    expect(report.actions[0]!.reason).toEndWith(nextStep);
+    expect(fs.existsSync(report.actions[0]!.file)).toBe(false);
+    expect(fs.existsSync(report.actions[0]!.receipt)).toBe(false);
+  }
 });
 
 test("Kimi setup uses the literal home override", () => {
