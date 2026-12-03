@@ -2,7 +2,20 @@
 
 ## Unreleased
 
-- Add optional descriptive metric aggregation to `ares lineage compare` and `ares_lineage_compare` (#203). The CLI and MCP now report `aggregation.compatible` for independent attempts of one commit with distinct seeds, including in regular comparisons where aggregation is omitted. The distinct-seed rule reports `duplicate-seeds` in place of the previous same-seed rule's `different-seeds`. Mixed commits report `different-commits`.
+## [0.9.0] - 2026-12-03
+
+### N-1 compatibility with 0.8.0
+
+- **CLI** 0.9.0 exposes 111 commands and retains all 104 names and usage forms from published 0.8.0. It adds `dataset add`, `dataset list`, `dataset show`, `dataset freeze`, `rubric set`, `rubric show` and `judge record`.
+- **MCP tools** 0.9.0 exposes 106 tools and retains all 99 names and `readOnly` values from published 0.8.0. It adds the corresponding `ares_dataset_add`, `ares_dataset_list`, `ares_dataset_show`, `ares_dataset_freeze`, `ares_rubric_set`, `ares_rubric_show` and `ares_judge_record` tools.
+- **Study and ledger formats** Study v2 and the v1 ledger envelope remain readable. The installed-package check exercises both study modes, no-input protocol and approved design binding, card-passage reads, and harness reads without changing their files. The additions are opt-in artifacts, metadata and projections. The entries below describe the limits when reading them with 0.8.0.
+
+- Honor suite-owned MCP entries in Orca-managed Claude and Codex profiles (#265). Setup resolves the personal config and refuses preview/apply from the suite package tree before a receipt exists. N-1 (0.8.0) uses the older profile resolution and can miss suite ownership in these sessions. The setup receipt format stays at v1.
+- Report ineligible keys in stored paper plans as blocking findings with section, point and key context, including affected claim passages (#266). N-1 (0.8.0) reads the same plan format and can abort on eligibility drift with a plan validation error. Authoring, build and review still require eligible keys.
+- Add opt-in `lit search --source kci`, backed by `KCI_API_KEY` (#267). It searches the Korea Citation Index, retains bibliographic metadata and verifies KCI results only through DOI. N-1 (0.8.0) reads the existing candidate and ledger shapes but lacks the KCI source option.
+- Report deterministic paired bootstrap intervals and sign-flip p-values in investigation and final comparisons, and allow selection v2 to require `maxPValue` (#268, #203). Add optional lineage metric summaries for independent attempts of one commit with distinct seeds. Regular CLI and MCP comparisons report the same compatibility rules. `duplicate-seeds` replaces the previous same-seed rule's `different-seeds`, and mixed commits report `different-commits`. The manifest declares `pairedStatistics: 1` and `lineageAggregation: 1`. Default selection and closure bytes remain compatible with N-1 (0.8.0). That version rejects `maxPValue` and cannot revalidate close receipts written with an explicit bootstrap seed. It has no aggregate option and reports the older compatibility rules.
+- Promote screened items to study-local JSONL datasets and verify frozen bytes by SHA-256 (#269, #206). N-1 (0.8.0) reads the v1 ledger envelope but lacks the dataset commands, does not enforce freeze receipts, and omits dataset event fields from its reduced export.
+- Add structured rubrics, external judge records and `--require-attested-family` for review approvals (#270, #206). Grading binds the active rubric hash. Imported arev envelopes distinguish runner-recorded from self-reported family metadata, with no signature verification. The manifest declares `structuredRubric: 1` and `rubricJudgment: 1`. N-1 (0.8.0) reads the existing review and ledger envelopes but does not apply rubric scores or attestation metadata, revalidate rubric-bound review approval, or export judgment summaries.
 
 ## [0.8.0] - 2026-12-03
 
