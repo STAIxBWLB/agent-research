@@ -343,6 +343,18 @@
     " ares Lit bib\n  ✓  Built the verified bibliography · synthetic · available",
     "\u001b[1;34m ares Lit bib\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Built the verified bibliography · synthetic · available"
   ],
+  "rubric set": [
+    " ares Rubric set\n  ✓  Rubric set completed · synthetic · available",
+    "\u001b[1;34m ares Rubric set\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Rubric set completed · synthetic · available"
+  ],
+  "rubric show": [
+    " ares Rubric show\n  Id:          synthetic\n  State:       available\n  Changed:     true\n  Started At:  1d ago",
+    "\u001b[1;34m ares Rubric show\u001b[0m\n  \u001b[34mId:\u001b[0m          synthetic\n  \u001b[34mState:\u001b[0m       available\n  \u001b[34mChanged:\u001b[0m     true\n  \u001b[34mStarted At:\u001b[0m  1d ago"
+  ],
+  "judge record": [
+    " ares Judge record\n  ✓  Judge record completed · synthetic · available",
+    "\u001b[1;34m ares Judge record\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Judge record completed · synthetic · available"
+  ],
   "review add": [
     " ares Review add\n  ✓  Recorded the review · synthetic · available\n    →  ares review show '/work/synthetic study'",
     "\u001b[1;34m ares Review add\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Recorded the review · synthetic · available\n    \u001b[36m→  ares review show '/work/synthetic study'\u001b[0m"
@@ -352,8 +364,8 @@
     "\u001b[1;34m ares Review resolve\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Resolved the review finding · synthetic · available"
   ],
   "review show": [
-    " ares Review show\n\n▸ Reviews\n  Ready:           false\n  Reviews:         1\n  Model families:  alpha\n\n▸ Read-backs (1)\n  REVIEWER            CLAIM\n  reviewer-a (alpha)  The method lowers error.\n\n▸ Plan claims (1)\n  POINT    CLAIM\n  claim-a  The synthetic method lowers error.",
-    "\u001b[1;34m ares Review show\u001b[0m\n\n\u001b[1;35m▸ Reviews\u001b[0m\n  \u001b[34mReady:\u001b[0m           false\n  \u001b[34mReviews:\u001b[0m         1\n  \u001b[34mModel families:\u001b[0m  alpha\n\n\u001b[1;35m▸ Read-backs\u001b[0m\u001b[90m (1)\u001b[0m\n  \u001b[34mREVIEWER          \u001b[0m  \u001b[34mCLAIM\u001b[0m\n  reviewer-a (alpha)  The method lowers error.\n\n\u001b[1;35m▸ Plan claims\u001b[0m\u001b[90m (1)\u001b[0m\n  \u001b[34mPOINT  \u001b[0m  \u001b[34mCLAIM\u001b[0m\n  claim-a  The synthetic method lowers error."
+    " ares Review show\n\n▸ Reviews\n  Ready:                     false\n  Reviews:                   1\n  Model families:            alpha\n  Runner-recorded families:  alpha\n  Self-reported families:    beta\n\n▸ Read-backs (1)\n  REVIEWER            CLAIM\n  reviewer-a (alpha)  The method lowers error.\n\n▸ Plan claims (1)\n  POINT    CLAIM\n  claim-a  The synthetic method lowers error.",
+    "\u001b[1;34m ares Review show\u001b[0m\n\n\u001b[1;35m▸ Reviews\u001b[0m\n  \u001b[34mReady:\u001b[0m                     false\n  \u001b[34mReviews:\u001b[0m                   1\n  \u001b[34mModel families:\u001b[0m            alpha\n  \u001b[34mRunner-recorded families:\u001b[0m  alpha\n  \u001b[34mSelf-reported families:\u001b[0m    beta\n\n\u001b[1;35m▸ Read-backs\u001b[0m\u001b[90m (1)\u001b[0m\n  \u001b[34mREVIEWER          \u001b[0m  \u001b[34mCLAIM\u001b[0m\n  reviewer-a (alpha)  The method lowers error.\n\n\u001b[1;35m▸ Plan claims\u001b[0m\u001b[90m (1)\u001b[0m\n  \u001b[34mPOINT  \u001b[0m  \u001b[34mCLAIM\u001b[0m\n  claim-a  The synthetic method lowers error."
   ],
   "review checklist": [
     " ares Review checklist\n  Id:          synthetic\n  State:       available\n  Changed:     true\n  Started At:  1d ago",
