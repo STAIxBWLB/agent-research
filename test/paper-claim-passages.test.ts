@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import * as ops from "../src/commands.ts";
-import { ARES_TOOLS } from "../src/mcp-tools.ts";
+import { run } from "../src/cli.ts";
+import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
 import { validArguments } from "../src/mcp.ts";
-import { saveCandidates, verifySubject, type Candidate } from "../src/lit/candidates.ts";
+import { loadCandidates, saveCandidates, verifySubject, type Candidate } from "../src/lit/candidates.ts";
 import { cardPath, passageHash, readCard, validateCard } from "../src/lit/cards.ts";
 import { PAPER_PLAN_BYTES, validatePaperPlan } from "../src/paper/plan.ts";
 import { PAPER_EVIDENCE_BYTES, paperBuildPaths, paperEvidenceVersion } from "../src/paper/build.ts";
@@ -121,6 +122,48 @@ test("AC3: missing, uncited, hash-mismatched and reused-only passages block with
   await expect(ops.paperPlanSet(nocard.dir, plan([{ citekey: OTHER, passageId: "p-one" }]), ctx)).resolves.toBeDefined();
   writeAtomic(nocard.source, manuscript(OTHER), MANUSCRIPT_BYTES);
   expect(passageHits(nocard.dir)[0]!.message).toContain("no extraction card");
+});
+
+test.each([
+  ["excluded", "include it through ares lit screen"],
+  ["unverified", "Run ares lit verify or remove the key with ares paper plan set"],
+  ["ambiguous", "restore unique bibliography keys"],
+  ["unassigned", "Run ares lit bib to check assigned keys, then update the section with ares paper plan set"],
+] as const)("stored citation drift (%s) blocks current build and review with contextual findings", async (drift, nextStep) => {
+  const f = await fixture(), raw = plan();
+  await ops.paperPlanSet(f.dir, raw, ctx);
+  const built = await ops.paperBuild(f.dir, ctx);
+  for (const family of ["synthetic-a", "synthetic-b"]) {
+    await ops.reviewAdd(f.dir, { v: 1, reviewer: { id: family, modelFamily: family }, buildSha256: built.evidenceSha256,
+      checklist: { negativeResults: true, denominators: true, limitations: true, reproducibility: true }, findings: [] }, ctx);
+  }
+  await ops.gateDecide(f.dir, "review", "approve", undefined, ctx);
+  expect(ops.gateList(f.dir).find(row => row.gate === "review")?.state).toBe("approved");
+
+  const candidates = loadCandidates(f.dir), bound = candidates.find(row => row.id === ID)!;
+  if (drift === "excluded") bound.status = "excluded";
+  else if (drift === "unverified") bound.verify!.match = "no";
+  else if (drift === "ambiguous") candidates.push(candidate("doi:10.0000/synthetic-duplicate-key", KEY));
+  else delete bound.citekey;
+  saveCandidates(f.dir, candidates);
+  const before = ledger(f.dir), planBefore = readBytesBounded(f.plan, PAPER_PLAN_BYTES);
+
+  const report = ops.paperCheck(f.dir);
+  const context = { severity: "blocking", sectionId: "intro", pointId: "claim-a", citekey: KEY };
+  expect(report.ok).toBe(false);
+  expect(report.findings.filter(row => row.code === "ineligible-plan-citation")).toMatchObject([{ ...context, message: expect.stringContaining(nextStep) }]);
+  expect(report.findings.filter(row => row.code === "unresolved-claim-passage")).toMatchObject([context]);
+  expect(report.claimPassages).toBeUndefined();
+  const cli = await run(["paper", "check", f.dir, "--json"], {}, ctx);
+  expect(cli.code).toBe(1);
+  expect(JSON.parse(cli.text)).toEqual(report);
+  expect(await createAresMcp({}, ctx.http).handlers.ares_paper_check!({ study: f.dir })).toEqual(report);
+  await expect(ops.paperPlanSet(f.dir, raw, ctx)).rejects.toThrow("paper plan:");
+  await expect(ops.paperBuild(f.dir, ctx)).rejects.toThrow("ineligible-plan-citation");
+  expect(ops.reviewShow(f.dir).ready).toBe(false);
+  expect(ops.gateList(f.dir).find(row => row.gate === "review")?.state).toBe("none");
+  expect(readBytesBounded(f.plan, PAPER_PLAN_BYTES)).toEqual(planBefore);
+  expect(ledger(f.dir)).toEqual(before);
 });
 
 test("plan v4 validation: scope, version and uniqueness refuse before mutation; v1-v3 stay readable", async () => {

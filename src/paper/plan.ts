@@ -30,7 +30,7 @@ function object(raw: unknown, keys: readonly string[], label: string): Record<st
   if (Object.keys(raw).some(key => !keys.includes(key))) invalid(`${label} has an unknown field; use only ${keys.join(", ")}`);
   return raw;
 }
-function candidateKeys(candidates: Candidate[]): Map<string, Candidate[]> {
+export function candidateKeys(candidates: Candidate[]): Map<string, Candidate[]> {
   const result = new Map<string, Candidate[]>();
   for (const candidate of candidates) if (typeof candidate.citekey === "string" && candidate.citekey.length) {
     const existing = result.get(candidate.citekey);
@@ -91,6 +91,20 @@ function points(raw: unknown, scope: ReadonlySet<string>, ids: Set<string>, reso
     return { id: point.id, claim: point.claim, requires, ...(evidence === undefined ? {} : { evidence }), ...(passages.length ? { evidencePassages: passages } : {}) };
   });
 }
+export function paperCitationIssue(key: string, byKey: ReadonlyMap<string, Candidate[]>, eligible: (candidate: Candidate) => boolean, surveyEvidence?: ReadonlySet<string>): string | undefined {
+  if (surveyEvidence && isSurveyEvidenceKey(key)) {
+    return surveyEvidence.has(key) ? undefined : "scope contains an unknown survey evidence key; register it with ares evidence add or correct the key";
+  }
+  const matches = byKey.get(key);
+  if (!matches?.length) return "scope contains an unknown or unassigned citation key. Run ares lit bib to check assigned keys, then update the section with ares paper plan set";
+  if (matches.length !== 1) return "scope contains an ambiguous citation key; restore unique bibliography keys";
+  const candidate = matches[0]!;
+  if (candidate.status !== "included") return "scope reference is excluded or unscreened; include it through ares lit screen before routing it";
+  if (!eligible(candidate)) return candidate.document
+    ? "scope document has no current grade; run ares lit verify and approve its document gate for the matching file"
+    : "scope reference is not identifier-verified or its verification is stale. Run ares lit verify or remove the key with ares paper plan set";
+  return undefined;
+}
 function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean, eligible = isVerified, surveyEvidence?: ReadonlySet<string>): { keys: string[]; seen: Set<string> } {
   if (!Array.isArray(raw) || raw.length > PAPER_PLAN_CITES) invalid(`${label} must be an array of at most 300 citation keys`);
   const seen = new Set<string>();
@@ -98,19 +112,9 @@ function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<st
     if (typeof key !== "string" || !key.length) invalid("each citation key must be a nonempty exact bibliography key");
     if (seen.has(key)) invalid(unique); seen.add(key);
     if (!verify) return key;
-    if (surveyEvidence && isSurveyEvidenceKey(key)) {
-      if (!surveyEvidence.has(key)) invalid("scope contains an unknown survey evidence key; register it with ares evidence add or correct the key");
-      return key;
-    }
-    const matches = byKey.get(key);
-    if (!matches?.length) invalid("scope contains an unknown or unassigned citation key");
-    if (matches.length !== 1) invalid("scope contains an ambiguous citation key; restore unique bibliography keys");
     if (!verifiedKeys.has(key)) {
-      const candidate = matches[0]!;
-      if (candidate.status !== "included") invalid("scope reference is excluded or unscreened; include it through ares lit screen before routing it");
-      if (!eligible(candidate)) invalid(candidate.document
-        ? "scope document has no current grade; run ares lit verify and approve its document gate for the matching file"
-        : "scope reference is not identifier-verified or its verification is stale");
+      const issue = paperCitationIssue(key, byKey, eligible, surveyEvidence);
+      if (issue) invalid(issue);
       verifiedKeys.add(key);
     }
     return key;
@@ -140,7 +144,7 @@ function dependencies(raw: unknown, byKey: Map<string, Candidate[]>, verifiedKey
     return { ...base, waiver: dependency.waiver };
   });
 }
-export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolveEvidence?: PaperPointEvidenceResolver, deferDependencyCitations = false, eligible = isVerified, allowStaleDocuments = false, surveyEvidence?: ReadonlySet<string>): PaperPlan {
+export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolveEvidence?: PaperPointEvidenceResolver, deferDependencyCitations = false, eligible = isVerified, deferSectionCitations = false, surveyEvidence?: ReadonlySet<string>): PaperPlan {
   const value = object(raw, ["v", "sections", "dependencies", "figures"], "plan");
   if (value.v !== undefined && value.v !== 1 && value.v !== 2 && value.v !== 3 && value.v !== 4) invalid("unsupported plan version; use a compatible version-1 to version-4 plan reader, keeping unsupported plan bytes unchanged");
   if (!Array.isArray(value.sections) || value.sections.length > PAPER_PLAN_SECTIONS) invalid("sections must be an array of at most 64 sections");
@@ -156,7 +160,7 @@ export function validatePaperPlan(raw: unknown, candidates: Candidate[], resolve
     if (ids.has(section.id)) invalid("section ids must be unique"); ids.add(section.id);
     if (typeof section.heading !== "string" || !section.heading.length || section.heading.trim() !== section.heading || section.heading.includes("\0")) invalid("section heading must be nonempty exact text without outer whitespace or NUL");
     if (headings.has(section.heading)) invalid("section headings must be unique exact text"); headings.add(section.heading);
-    const { keys: cites, seen } = citationKeys(section.cites, "section cites", "citation keys must be unique within each section", byKey, verifiedKeys, true, candidate => (allowStaleDocuments && !!candidate.document) || eligible(candidate), surveyEvidence);
+    const { keys: cites, seen } = citationKeys(section.cites, "section cites", "citation keys must be unique within each section", byKey, verifiedKeys, !deferSectionCitations, eligible, surveyEvidence);
     const pointList = points(section.points, seen, pointIds, resolveEvidence, resolutions);
     return { id: section.id, heading: section.heading, cites, ...(pointList.length ? { points: pointList } : {}) };
   });
@@ -196,7 +200,7 @@ function currentCandidates(dir: string): Candidate[] {
 function surveyKeys(dir: string): ReadonlySet<string> | undefined {
   return openStudy(dir).study.mode === "survey" ? new Set(loadSurveyEvidence(dir).map(row => row.key)) : undefined;
 }
-function snapshot(dir: string, candidates: Candidate[] | undefined, strictEvidence: boolean): PaperPlanSnapshot | undefined {
+function snapshot(dir: string, candidates: Candidate[] | undefined, strictReferences: boolean): PaperPlanSnapshot | undefined {
   // An absent optional plan must not impose new restrictions on a legacy manuscript location.
   if (!metadata(join(resolve(dir), "paper", "plan.json"))) return undefined;
   const target = address(dir);
@@ -207,13 +211,13 @@ function snapshot(dir: string, candidates: Candidate[] | undefined, strictEviden
   try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
   catch { invalid("paper/plan.json is not valid UTF-8 JSON"); }
   if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3 && raw.v !== 4)) invalid("stored plan must carry supported v: 1, v: 2, v: 3 or v: 4; use paper plan set to version an unversioned input, or a compatible ares reader while keeping unsupported version bytes unchanged");
-  const resolver: PaperPointEvidenceResolver = strictEvidence ? ref => resolvePointEvidence(target.dir, ref) : () => ({ resolved: true });
-  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true, referenceEligibility(readLedger(target.dir)), !strictEvidence, surveyKeys(target.dir));
+  const resolver: PaperPointEvidenceResolver = strictReferences ? ref => resolvePointEvidence(target.dir, ref) : () => ({ resolved: true });
+  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true, referenceEligibility(readLedger(target.dir)), !strictReferences, surveyKeys(target.dir));
   if (plan.v !== raw.v) invalid("stored plan version does not match its declared content; use paper plan set to normalize the known plan format");
   return { plan, sha256: sha256(bytes) };
 }
 export function readPaperPlanSnapshot(dir: string, candidates?: Candidate[]): PaperPlanSnapshot | undefined { return snapshot(dir, candidates, true); }
-/** Paper check validates all plan syntax/references, then reports evidence disappearance as findings. */
+/** Paper check validates plan structure and reports citation and evidence drift against its current reference snapshot. */
 export function readPaperPlanCheckSnapshot(dir: string, candidates?: Candidate[]): PaperPlanSnapshot | undefined { return snapshot(dir, candidates, false); }
 export function readPaperPlan(dir: string, candidates?: Candidate[]): PaperPlan | undefined { return readPaperPlanSnapshot(dir, candidates)?.plan; }
 export function paperPlanCoverage(plan: PaperPlan, candidates: Candidate[], eligible = isVerified): { routed: number; total: number } {

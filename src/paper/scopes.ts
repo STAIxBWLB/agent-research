@@ -1,21 +1,23 @@
 import { citationOccurrences } from "../lit/cite.ts";
 import { isVerified, type Candidate } from "../lit/candidates.ts";
 import { markdownHeadings } from "./headings.ts";
-import type { PaperPlan } from "./plan.ts";
+import { candidateKeys, paperCitationIssue, type PaperPlan } from "./plan.ts";
 
-export const SCOPE_CODES = ["out-of-scope-citation", "unplanned-section", "unrouted-reference"] as const;
+export const SCOPE_CODES = ["out-of-scope-citation", "unplanned-section", "unrouted-reference", "ineligible-plan-citation"] as const;
 export type ScopeFindingCode = typeof SCOPE_CODES[number];
 export interface PaperPlanHit {
   code: ScopeFindingCode;
   severity: "blocking" | "warning";
   section?: string[];
   sectionId?: string;
+  pointId?: string;
+  citekey?: string;
   start: number;
   end: number;
   message: string;
 }
 
-/** Literal routing only. citationText must preserve the original manuscript's UTF-16 offsets. */
+/** Check literal routing and current eligibility. citationText must preserve the original manuscript's UTF-16 offsets. */
 export function paperPlanFindings(manuscript: string, headingHidden: Uint8Array, citationText: string, plan: PaperPlan, candidates: Candidate[], eligible = isVerified, evidenceKeys?: ReadonlySet<string>): PaperPlanHit[] {
   if (citationText.length !== manuscript.length) throw new Error("paper citation scopes: masked citation text changed source offsets; pass offset-preserving citationText before checking the plan");
   const headings = markdownHeadings(manuscript, headingHidden), hits: PaperPlanHit[] = [];
@@ -37,6 +39,28 @@ export function paperPlanFindings(manuscript: string, headingHidden: Uint8Array,
       code: "out-of-scope-citation", severity: "blocking", section, sectionId: scope.id, start: citation.start, end: citation.end,
       message: `citation @${citation.key.slice(0, 80)} is outside section ${scope.id}'s declared scope; route the ${evidenceKeys?.has(citation.key) ? "registered evidence" : "verified reference"} explicitly with paper plan set or revise this citation`,
     });
+  }
+  const byKey = candidateKeys(candidates), byHeading = new Map(headings.map(heading => [heading.rawText, heading]));
+  const eligibility = new Map<string, string | undefined>();
+  for (const section of plan.sections) {
+    const heading = byHeading.get(section.heading);
+    const pointsByKey = new Map<string, string[]>();
+    for (const point of section.points ?? []) for (const key of point.requires) {
+      const pointIds = pointsByKey.get(key);
+      if (pointIds) pointIds.push(point.id);
+      else pointsByKey.set(key, [point.id]);
+    }
+    for (const citekey of section.cites) {
+      if (!eligibility.has(citekey)) eligibility.set(citekey, paperCitationIssue(citekey, byKey, eligible, evidenceKeys));
+      const issue = eligibility.get(citekey);
+      if (!issue) continue;
+      for (const pointId of pointsByKey.get(citekey) ?? [undefined]) hits.push({
+        code: "ineligible-plan-citation", severity: "blocking", sectionId: section.id, citekey,
+        ...(pointId ? { pointId } : {}), ...(heading ? { section: heading.path } : {}),
+        start: heading?.start ?? 0, end: heading?.end ?? 0,
+        message: `section ${section.id}${pointId ? ` point ${pointId}` : ""} has an ineligible plan key @${citekey.slice(0, 80)}: ${issue}`,
+      });
+    }
   }
   const seen = new Set<string>();
   for (const candidate of candidates) {

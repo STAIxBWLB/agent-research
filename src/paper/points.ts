@@ -11,6 +11,7 @@ export interface PaperPointHit {
   code: PointFindingCode;
   severity: "blocking";
   pointId: string;
+  citekey?: string;
   sectionId: string;
   section?: string[];
   start: number;
@@ -105,7 +106,7 @@ export function paperPassageFindings(dir: string, manuscript: string, headingHid
   const results = new Map<string, pointEvidence.PassageResolution>();
   for (const section of plan.sections) for (const point of section.points ?? []) for (const entry of point.evidencePassages ?? []) {
     const heading = headings.get(section.id), label = `point ${point.id} passage @${entry.citekey.slice(0, 80)}#${entry.passageId}`;
-    const context = { code: PASSAGE_CODE, severity: "blocking" as const, pointId: point.id, sectionId: section.id, ...(heading ? { section: heading.path } : {}), start: heading?.start ?? 0, end: heading?.end ?? 0 };
+    const context = { code: PASSAGE_CODE, severity: "blocking" as const, pointId: point.id, sectionId: section.id, citekey: entry.citekey, ...(heading ? { section: heading.path } : {}), start: heading?.start ?? 0, end: heading?.end ?? 0 };
     if (!cited.get(section.id)?.has(entry.citekey)) {
       hits.push({ ...context, message: `${label} is not cited in section ${section.id}; cite @${entry.citekey.slice(0, 80)} in that section or revise evidencePassages` });
       continue;
