@@ -124,7 +124,12 @@ test("AC3: missing, uncited, hash-mismatched and reused-only passages block with
   expect(passageHits(nocard.dir)[0]!.message).toContain("no extraction card");
 });
 
-test.each(["excluded", "unverified", "ambiguous"] as const)("stored citation drift (%s) blocks current build and review with contextual findings", async drift => {
+test.each([
+  ["excluded", "include it through ares lit screen"],
+  ["unverified", "Run ares lit verify or remove the key with ares paper plan set"],
+  ["ambiguous", "restore unique bibliography keys"],
+  ["unassigned", "Run ares lit bib to check assigned keys, then update the section with ares paper plan set"],
+] as const)("stored citation drift (%s) blocks current build and review with contextual findings", async (drift, nextStep) => {
   const f = await fixture(), raw = plan();
   await ops.paperPlanSet(f.dir, raw, ctx);
   const built = await ops.paperBuild(f.dir, ctx);
@@ -138,14 +143,15 @@ test.each(["excluded", "unverified", "ambiguous"] as const)("stored citation dri
   const candidates = loadCandidates(f.dir), bound = candidates.find(row => row.id === ID)!;
   if (drift === "excluded") bound.status = "excluded";
   else if (drift === "unverified") bound.verify!.match = "no";
-  else candidates.push(candidate("doi:10.0000/synthetic-duplicate-key", KEY));
+  else if (drift === "ambiguous") candidates.push(candidate("doi:10.0000/synthetic-duplicate-key", KEY));
+  else delete bound.citekey;
   saveCandidates(f.dir, candidates);
   const before = ledger(f.dir), planBefore = readBytesBounded(f.plan, PAPER_PLAN_BYTES);
 
   const report = ops.paperCheck(f.dir);
   const context = { severity: "blocking", sectionId: "intro", pointId: "claim-a", citekey: KEY };
   expect(report.ok).toBe(false);
-  expect(report.findings.filter(row => row.code === "ineligible-plan-citation")).toMatchObject([context]);
+  expect(report.findings.filter(row => row.code === "ineligible-plan-citation")).toMatchObject([{ ...context, message: expect.stringContaining(nextStep) }]);
   expect(report.findings.filter(row => row.code === "unresolved-claim-passage")).toMatchObject([context]);
   expect(report.claimPassages).toBeUndefined();
   const cli = await run(["paper", "check", f.dir, "--json"], {}, ctx);

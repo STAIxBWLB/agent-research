@@ -96,13 +96,13 @@ export function paperCitationIssue(key: string, byKey: ReadonlyMap<string, Candi
     return surveyEvidence.has(key) ? undefined : "scope contains an unknown survey evidence key; register it with ares evidence add or correct the key";
   }
   const matches = byKey.get(key);
-  if (!matches?.length) return "scope contains an unknown or unassigned citation key";
+  if (!matches?.length) return "scope contains an unknown or unassigned citation key. Run ares lit bib to check assigned keys, then update the section with ares paper plan set";
   if (matches.length !== 1) return "scope contains an ambiguous citation key; restore unique bibliography keys";
   const candidate = matches[0]!;
   if (candidate.status !== "included") return "scope reference is excluded or unscreened; include it through ares lit screen before routing it";
   if (!eligible(candidate)) return candidate.document
     ? "scope document has no current grade; run ares lit verify and approve its document gate for the matching file"
-    : "scope reference is not identifier-verified or its verification is stale";
+    : "scope reference is not identifier-verified or its verification is stale. Run ares lit verify or remove the key with ares paper plan set";
   return undefined;
 }
 function citationKeys(raw: unknown, label: string, unique: string, byKey: Map<string, Candidate[]>, verifiedKeys: Set<string>, verify: boolean, eligible = isVerified, surveyEvidence?: ReadonlySet<string>): { keys: string[]; seen: Set<string> } {
