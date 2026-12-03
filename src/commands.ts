@@ -48,7 +48,7 @@ import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy
 import { arxivIdFromDoi, candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
-import { lookupIsbn, searchSource, SOURCES, type SourceName } from "./lit/sources.ts";
+import { KCI_KEY_HELP, lookupIsbn, searchSource, SOURCES, type SearchSource, type SourceName } from "./lit/sources.ts";
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, citationLabel, corporateAuthor, renderBib } from "./lit/bibtex.ts";
 import { DocumentFetchError } from "./lit/document-fetch.ts";
@@ -322,7 +322,8 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
   const { dir, study } = openStudy(dirArg), q = boundedText(query, "query", 500);
   const intent = options.intent === undefined ? undefined : validateIntent(options.intent);
   const source = options.source;
-  if (source !== undefined && source !== "all" && !SOURCES.includes(source as SourceName)) throw new Error("--source: openalex, s2, arxiv or all");
+  if (source !== undefined && source !== "all" && source !== "kci" && !SOURCES.includes(source as SourceName)) throw new Error("--source: openalex, s2, arxiv, kci or all");
+  if (source === "kci" && !ctx.http.env.KCI_API_KEY?.trim()) throw new Error(`--source kci: ${KCI_KEY_HELP}`);
   const limit = options.limit ?? 20;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("--limit: 1..50");
   if (options.yearFrom !== undefined && (!Number.isSafeInteger(options.yearFrom) || options.yearFrom < 1000 || options.yearFrom > 2100)) throw new Error("--year-from: year 1000..2100");
@@ -332,7 +333,7 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
   if (yearFrom !== undefined && sc.yearTo !== undefined && yearFrom > sc.yearTo) throw new Error(`--year-from: after the scope's yearTo ${sc.yearTo}`);
   const approval = requireGate(dir, study, "scope", binder(dir));
   const scoped = sc.subquestionSources && Object.hasOwn(sc.subquestionSources, q) ? sc.subquestionSources[q] : undefined;
-  const names = source === undefined ? scoped ?? sc.defaultSources ?? SOURCES : source === "all" ? SOURCES : [source as SourceName];
+  const names: readonly SearchSource[] = source === undefined ? scoped ?? sc.defaultSources ?? SOURCES : source === "all" ? SOURCES : [source as SearchSource];
   const retry = retryRateLimits ? { now: ctx.now ?? Date.now, sleep: ctx.sleep ?? (async (ms: number) => { await new Promise(resolve => setTimeout(resolve, ms)); }) } : undefined;
   const results = [];
   for (const name of names) results.push(await searchSource(ctx.http, name, q, { limit, ...(retry ? { retry } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(sc.yearTo !== undefined ? { yearTo: sc.yearTo } : {}) }));

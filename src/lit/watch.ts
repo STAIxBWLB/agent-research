@@ -2,18 +2,18 @@ import { HttpError } from "../http.ts";
 import { join } from "node:path";
 import { assertWritable, boundedText, commit, onlyKeys, openStudy, plain, readLedger, LiteratureContainmentError, readLiteratureFile, sha256, type Actor } from "../study.ts";
 import { loadCandidates } from "./candidates.ts";
-import { SOURCES, type SourceName } from "./sources.ts";
+import { SOURCES, type SearchSource, type SourceName } from "./sources.ts";
 
 export const WATCH_BYTES = 65_536, WATCH_QUERIES = 20, WATCH_IDS = 500, WATCH_RUN_BYTES = 60 * 1024, WATCH_RECENT = 10;
 export interface WatchQuery { id: string; query: string; source?: SourceName | "all"; yearFrom?: number; limit?: number }
 export interface WatchConfig { v: 1; queries: WatchQuery[]; rubric?: string }
 export interface WatchSnapshot { config: WatchConfig; sha256: string }
-export interface SearchResult { added: number; merged: number; dropped: number; linked: number; sources: { source: SourceName; ok: boolean; returned: number; error?: string }[] }
+export interface SearchResult { added: number; merged: number; dropped: number; linked: number; sources: { source: SearchSource; ok: boolean; returned: number; error?: string }[] }
 export interface WatchError { host: string; status: number | null }
-export interface WatchQueryResult { id: string; added: number; merged: number; dropped: number; linked: number; sources: { source: SourceName; ok: boolean; returned: number }[]; errors: WatchError[] }
+export interface WatchQueryResult { id: string; added: number; merged: number; dropped: number; linked: number; sources: { source: SearchSource; ok: boolean; returned: number }[]; errors: WatchError[] }
 export type WatchFailureClass = "terminated" | "filesystem" | "network" | "rate" | "server" | "client" | "format" | "internal";
 export interface WatchRun { cause?: WatchFailureClass; configSha256: string; queries: WatchQueryResult[]; added: number; addedIds: string[]; addedIdsTotal: number; ok: boolean }
-const HOSTS: Record<SourceName, string> = { openalex: "api.openalex.org", s2: "api.semanticscholar.org", arxiv: "export.arxiv.org" };
+const HOSTS: Record<SearchSource, string> = { kci: "open.kci.go.kr", openalex: "api.openalex.org", s2: "api.semanticscholar.org", arxiv: "export.arxiv.org" };
 class WatchInputError extends Error {}
 class WatchVersionError extends WatchInputError {}
 class WatchStoredError extends Error {}
