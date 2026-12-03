@@ -560,6 +560,16 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       break;
     }
     case "evidence list": count(spec, positional, 1); result = ops.surveyEvidenceList(positional[0]!); break;
+    case "dataset add": {
+      count(spec, positional, 2);
+      const file = str("--file");
+      if (file === undefined) throw new UsageError("dataset add: input missing; pass --file PATH or --file - with one JSON item or an array of items");
+      result = await ops.datasetAdd(positional[0]!, positional[1]!, await readInput(file, io), ctx);
+      break;
+    }
+    case "dataset list": count(spec, positional, 1); result = ops.datasetList(positional[0]!); break;
+    case "dataset show": count(spec, positional, 2); result = ops.datasetShow(positional[0]!, positional[1]!); break;
+    case "dataset freeze": count(spec, positional, 2); result = await ops.datasetFreeze(positional[0]!, positional[1]!, ctx); break;
     case "paper plan set": {
       count(spec, positional, 1); const file = str("--file");
       if (file === undefined) throw new UsageError("paper plan set: input missing; pass --file PATH or --file - with a bounded version-1 paper-plan JSON");

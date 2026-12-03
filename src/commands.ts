@@ -48,6 +48,7 @@ import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy
 import { arxivIdFromDoi, candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
+import { addDatasetItems, freezeDataset, listDatasets, showDataset } from "./dataset.ts";
 import { KCI_KEY_HELP, lookupIsbn, searchSource, SOURCES, type SearchSource, type SourceName } from "./lit/sources.ts";
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, citationLabel, corporateAuthor, renderBib } from "./lit/bibtex.ts";
@@ -820,6 +821,16 @@ export async function surveyEvidenceAdd(dirArg: string, input: unknown, ctx: Pic
   const { dir } = openStudy(dirArg);
   return withLock(dir, () => addSurveyEvidence(dir, input, ctx.actor));
 }
+export async function datasetAdd(dirArg: string, name: string, input: unknown, ctx: Pick<Ctx, "actor">) {
+  const { dir } = openStudy(dirArg);
+  return withLock(dir, () => addDatasetItems(dir, name, input, ctx.actor));
+}
+export async function datasetFreeze(dirArg: string, name: string, ctx: Pick<Ctx, "actor">) {
+  const { dir } = openStudy(dirArg);
+  return withLock(dir, () => freezeDataset(dir, name, ctx.actor));
+}
+export const datasetList = (dirArg: string) => listDatasets(openStudy(dirArg).dir);
+export const datasetShow = (dirArg: string, name: string) => showDataset(openStudy(dirArg).dir, name);
 export function surveyEvidenceList(dirArg: string) {
   const { dir } = openStudy(dirArg);
   requireSurveyEvidence(dir);

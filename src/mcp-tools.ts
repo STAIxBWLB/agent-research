@@ -32,6 +32,7 @@ const HANDLER_VALIDATED = { type: "object", additionalProperties: {} };
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
 const text = (max: number) => ({ type: "string", minLength: 1, maxLength: max });
+const ANY_JSON = { type: ["string", "number", "boolean", "object", "array", "null"], additionalProperties: true, items: {}, description: "Any JSON value" };
 const texts = (items: number, max: number) => ({ type: "array", items: text(max), maxItems: items });
 const year = { type: "integer", minimum: 1000, maximum: 2100 };
 const PAPER_DEPENDENCY = obj({
@@ -239,6 +240,10 @@ export const ARES_TOOLS: readonly McpTool[] = [
   { name: "ares_review_checklist", description: "List the six optional survey checklist keys with their questions, the same wording reviewers answer in checklist.survey. Answers are displayed and never gate. Opens no study.", inputSchema: obj({}, []), annotations: read },
   { name: "ares_evidence_add", description: "Register a survey-only evidence key and SHA-256. Records metadata and the actor without reading the evidence source. Duplicate keys refuse.", inputSchema: obj({study, record: obj({key: text(51), type: {type: "string", enum: EVIDENCE_TYPES}, grade: {type: "string", enum: EVIDENCE_GRADES}, sha256: text(64), restricted: {type: "boolean"}}, ["key", "type", "grade", "sha256", "restricted"])}, ["study", "record"]), annotations: write },
   { name: "ares_evidence_list", description: "List declared survey evidence metadata and hashes. Reads no evidence source.", inputSchema: obj({study}, ["study"]), annotations: read },
+  { name: "ares_dataset_add", description: "Append 1..500 regression items {id, input, target?, sourceRef?, tags?} to datasets/<name>.jsonl. Refuses paths, URLs, key-like tokens and env assignments; identical ids are skipped, conflicting ids refuse; frozen datasets refuse. Bounded to 5,000 items and 16 MiB.", inputSchema: obj({study, name: {type: "string", minLength: 1, maxLength: 64, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"}, items: {type: "array", minItems: 1, maxItems: 500, items: {type: "object", properties: {id: text(128), input: ANY_JSON, target: ANY_JSON, sourceRef: ANY_JSON, tags: texts(20, 64)}, required: ["id", "input"], additionalProperties: false}}}, ["study", "name", "items"]), annotations: write },
+  { name: "ares_dataset_list", description: "List regression datasets with item count, SHA-256 and freeze state. A frozen dataset whose bytes changed refuses.", inputSchema: obj({study}, ["study"]), annotations: read },
+  { name: "ares_dataset_show", description: "Show one regression dataset's items, count, SHA-256 and freeze state. A frozen dataset whose bytes changed refuses.", inputSchema: obj({study, name: text(64)}, ["study", "name"]), annotations: read },
+  { name: "ares_dataset_freeze", description: "Freeze a regression dataset: records dataset.frozen {name, count, sha256}; later reads verify the hash. Repeating is a no-op.", inputSchema: obj({study, name: text(64)}, ["study", "name"]), annotations: write },
   { name: "ares_paper_plan_set", description: "Validate and atomically store a declared citation routing plan, at most 64 sections/300 keys per section and 64 KiB. Sections accept current included bibliography keys and registered survey evidence keys. Optional experiment dependencies (at most 200; dataset, metric, baseline, model, method or software) each carry verified cites or a written waiver and select stored v3. Optional writing points (40 per section) require citation presence in their own anchor windows; claims/evidence never establish support. Points select stored v2; no dependencies or points keep v1. No automatic routing or relevance judgment. Starts no build/controller/network calls.", inputSchema: obj({study, plan: PAPER_PLAN}, ["study", "plan"]), annotations: write },
   { name: "ares_paper_plan_show", description: "Read the optional paper citation plan, routing coverage (included references routed/total) and dependency coverage (cited/waived/total). Revalidates current references; starts no build/controller/network calls or writes.", inputSchema: obj({study}, ["study"]), annotations: read },
   { name: "ares_paper_build", description: "Check the bounded manuscript or slides and refuse blocking findings before writing. Commit rendered Markdown, versioned evidence, and paper.built together; identical inputs/outputs record nothing. Unknown evidence versions are preserved. The no-arg paper.build plan step emits the committed evidence {sha256} for downstream gates. Starts no controller, executor or network calls.", inputSchema: obj({ study, doc: paperDoc }, ["study"]), annotations: write },
@@ -381,6 +386,10 @@ export function createAresMcp(env: NodeJS.ProcessEnv, http: Http = createHttp(en
     ares_renderer_check: a => ops.rendererCheck(dir(a), env),
     ares_evidence_add: a => ops.surveyEvidenceAdd(dir(a), a.record, ctx),
     ares_evidence_list: a => ops.surveyEvidenceList(dir(a)),
+    ares_dataset_add: a => ops.datasetAdd(dir(a), a.name as string, a.items, ctx),
+    ares_dataset_list: a => ops.datasetList(dir(a)),
+    ares_dataset_show: a => ops.datasetShow(dir(a), a.name as string),
+    ares_dataset_freeze: a => ops.datasetFreeze(dir(a), a.name as string, ctx),
     ares_paper_plan_set: a => ops.paperPlanSet(dir(a), a.plan, ctx),
     ares_paper_plan_show: a => ops.paperPlanShow(dir(a)),
     ares_paper_check: a => ops.paperCheck(dir(a), paperDocument(a.doc)),

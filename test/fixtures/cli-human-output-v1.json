@@ -235,6 +235,10 @@
     " ares Protocol\n  ✓  Saved the experiment protocol · synthetic · available\n    →  ares executor check '/work/synthetic study'",
     "\u001b[1;34m ares Protocol\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Saved the experiment protocol · synthetic · available\n    \u001b[36m→  ares executor check '/work/synthetic study'\u001b[0m"
   ],
+  "runners set": [
+    " ares Runners set\n  ✓  Saved the runner trust root · synthetic · available",
+    "\u001b[1;34m ares Runners set\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Saved the runner trust root · synthetic · available"
+  ],
   "executor set": [
     " ares Executor set\n  ✓  Saved the executor · synthetic · available\n    →  ares executor check '/work/synthetic study'",
     "\u001b[1;34m ares Executor set\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Saved the executor · synthetic · available\n    \u001b[36m→  ares executor check '/work/synthetic study'\u001b[0m"
@@ -387,6 +391,22 @@
     " ares Evidence list\n  Id:          synthetic\n  State:       available\n  Changed:     true\n  Started At:  1d ago",
     "\u001b[1;34m ares Evidence list\u001b[0m\n  \u001b[34mId:\u001b[0m          synthetic\n  \u001b[34mState:\u001b[0m       available\n  \u001b[34mChanged:\u001b[0m     true\n  \u001b[34mStarted At:\u001b[0m  1d ago"
   ],
+  "dataset add": [
+    " ares Dataset add\n  ✓  Appended the dataset items · synthetic · available\n    →  ares dataset show '/work/synthetic study'",
+    "\u001b[1;34m ares Dataset add\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Appended the dataset items · synthetic · available\n    \u001b[36m→  ares dataset show '/work/synthetic study'\u001b[0m"
+  ],
+  "dataset list": [
+    " ares Dataset list\n  Id:          synthetic\n  State:       available\n  Changed:     true\n  Started At:  1d ago",
+    "\u001b[1;34m ares Dataset list\u001b[0m\n  \u001b[34mId:\u001b[0m          synthetic\n  \u001b[34mState:\u001b[0m       available\n  \u001b[34mChanged:\u001b[0m     true\n  \u001b[34mStarted At:\u001b[0m  1d ago"
+  ],
+  "dataset show": [
+    " ares Dataset show\n  Id:          synthetic\n  State:       available\n  Changed:     true\n  Started At:  1d ago",
+    "\u001b[1;34m ares Dataset show\u001b[0m\n  \u001b[34mId:\u001b[0m          synthetic\n  \u001b[34mState:\u001b[0m       available\n  \u001b[34mChanged:\u001b[0m     true\n  \u001b[34mStarted At:\u001b[0m  1d ago"
+  ],
+  "dataset freeze": [
+    " ares Dataset freeze\n  ✓  Froze the dataset · synthetic · available\n    →  ares dataset list '/work/synthetic study'",
+    "\u001b[1;34m ares Dataset freeze\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Froze the dataset · synthetic · available\n    \u001b[36m→  ares dataset list '/work/synthetic study'\u001b[0m"
+  ],
   "paper plan set": [
     " ares Paper plan set\n  ✓  Saved the paper plan · synthetic · available\n    →  ares paper plan show '/work/synthetic study'",
     "\u001b[1;34m ares Paper plan set\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Saved the paper plan · synthetic · available\n    \u001b[36m→  ares paper plan show '/work/synthetic study'\u001b[0m"
@@ -402,9 +422,5 @@
   "cite check": [
     " ares Cite check\n\n▸ Passed\n  ✓  No findings\n\n✓ 1 ok",
     "\u001b[1;34m ares Cite check\u001b[0m\n\n\u001b[1;35m▸ Passed\u001b[0m\n  \u001b[1;32m✓ \u001b[0m No findings\n\n\u001b[1;32m✓ 1 ok\u001b[0m"
-  ],
-  "runners set": [
-    " ares Runners set\n  ✓  Saved the runner trust root · synthetic · available",
-    "\u001b[1;34m ares Runners set\u001b[0m\n  \u001b[1;32m✓ \u001b[0m Saved the runner trust root · synthetic · available"
   ]
 }

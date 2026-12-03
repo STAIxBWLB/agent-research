@@ -1,6 +1,6 @@
 import { paperEventFor } from "./paper/document.ts";
 import { attemptReuseView, retentionDisposalIndex, type RetentionDisposalIndex } from "./provenance.ts";
-import {urlOrKeyLike} from "./privacy.ts";
+import {ENV_VALUE, PATH_SCANS, urlOrKeyLike} from "./privacy.ts";
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, isAbsolute, sep } from "node:path";
 import { readAttemptRecords, type Attempt, type AttemptStatus } from "./exp/attempts.ts";
@@ -31,7 +31,7 @@ const finite = (value: unknown): number | null => typeof value === "number" && N
 const METRIC_KEYS = new Set(["name", "unit", "metric"]);
 /** Closed data keys per ledger event type; unlisted types keep the envelope with empty data. Never host, containerId or hubProject. */
 const LEDGER_KEYS: Record<string, readonly string[]> = {
-  "scope.set": ["sha256"], "autonomy.set": ["from", "to", "phase"], "gate.approve": ["gate", "binding"], "gate.reject": ["gate", "binding"],
+  "scope.set": ["sha256"], "dataset.added": ["name", "added", "count", "sha256"], "dataset.frozen": ["name", "count", "sha256"], "autonomy.set": ["from", "to", "phase"], "gate.approve": ["gate", "binding"], "gate.reject": ["gate", "binding"],
   "lit.search": ["intent", "yearFrom", "sources", "added", "merged", "absorbed", "total"], "lit.screen": ["decision", "code"], "lit.card": ["id", "sha256"], "lit.card.exported": ["fingerprint"], "lit.refs.exported": ["fingerprint"], "lit.card.imported": [], "lit.bib": ["entries", "sha256"], "lit.verify": ["verified", "failed"],
   "archive.exported": ["fingerprint"], "skill.proposed": ["skillProposal", "sha256"], "skill.decided": ["skillProposal", "decision"], "watch.set": ["sha256"],
   "plan.set": ["revision", "state", "sha256"], "plan.gates": ["revision"], "plan.paused": ["revision"], "plan.control": ["revision"], "node.observed": ["revision", "status"], "node.intent": ["revision"],
@@ -181,15 +181,6 @@ function evidence(dir: string) {
   };
 }
 
-/** Path rules run on decoded keys and string values, so a boundary is a real character (a raw newline or tab included). */
-const PATH_SCANS: RegExp[] = [
-  // POSIX: `/` or `~/` not preceded by a letter, digit or underscore; units such as tokens/s keep a word character there.
-  /(?<![\p{L}\p{N}_])(?:\/|~\/)/u,
-  /\b[A-Za-z]:\\/,
-  // Windows root-relative (\Users\x), bare \ and UNC (\\server): any backslash not preceded by a word character or backslash.
-  /(?<![\p{L}\p{N}_\\])\\/u,
-];
-const ENV_VALUE = /(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*=[^\s"]/;
 /** Every key and string value of a JSON document, or of each JSONL line; text that is not JSON is scanned as one string. */
 function* decodedStrings(text: string): Generator<string> {
   const walk = function* (value: unknown): Generator<string> {
