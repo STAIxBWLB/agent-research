@@ -71,7 +71,7 @@ test("manifest, panels and stable inbox groups use real handlers without subproc
   const spawnSpy = spyOn(child, "spawn").mockImplementation((() => { throw new Error("subprocess forbidden in console reads"); }) as typeof child.spawn);
   try {
     const provider = await typed.open(context(f.family)), snapshot = await provider.snapshot({ panel: "studies", after: 0 });
-    expect(typed.manifest).toMatchObject({ api: 1, tool: "ares", pollMs: 15000, capabilities: { confirm: true, inbox: true, multiProject: false, search: false } });
+    expect(typed.manifest).toMatchObject({ api: 1, tool: "ares", icon: "research", pollMs: 15000, capabilities: { confirm: true, inbox: true, multiProject: false, search: false } });
     const summaries = rows(snapshot.studies); expect(summaries).toHaveLength(3);
     const exp = summaries.find(row => row.dir === f.experiment)!; expect(exp.attempts.byStatus).toMatchObject({ failed: 1, unknown: 1 }); expect(exp.final.status).toBe("qualified");
     expect(exp.review.ready).toBe(false); expect(summaries.find(row => row.dir === f.gone)).toMatchObject({ available: false });

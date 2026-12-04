@@ -315,7 +315,7 @@ function executionPanel(dir: string, input: Args): Args {
   return {lineage: ops.lineageShow(dir, {...(root === undefined ? {} : {root}), ...(cursor === undefined ? {} : {cursor})})};
 }
 export function createPlugin(runtime: Runtime = {}) { return {
-  manifest: { api: 1 as const, tool: "ares", version, title: "Research", icon: "agents", pollMs: 15000,
+  manifest: { api: 1 as const, tool: "ares", version, title: "Research", icon: "research", pollMs: 15000,
     panels: [{ id: "studies", title: "Studies", order: 1 }, { id: "study", title: "Study", order: 2 }, { id: "lineage", title: "Lineage", order: 3 }, { id: "compare", title: "Compare attempts", order: 4 }, {id: "harness", title: "Harness rounds", order: 5}],
     capabilities: { actions: Object.keys(ACTIONS), confirm: true, inbox: true, multiProject: false, search: false } },
   async open(ctx: Context): Promise<Provider> {
