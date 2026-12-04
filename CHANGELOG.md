@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.9.1] - 2026-12-04
+
 - Use the `research` icon in the console manifest (#272). Consoles without this icon name show the generic icon.
 
 ## [0.9.0] - 2026-12-03
