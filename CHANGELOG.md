@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the `research` icon in the console manifest (#272). Consoles without this icon name show the generic icon.
+
 ## [0.9.0] - 2026-12-03
 
 ### N-1 compatibility with 0.8.0
