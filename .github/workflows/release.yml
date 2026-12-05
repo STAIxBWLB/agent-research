@@ -36,11 +36,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/release.ts gate
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
       - name: Require fresh documentation stamps
-        run: bun scripts/check-docs.mjs --require-fresh
+        run: bun run --no-install check-docs --require-fresh
 
   validate:
     needs: gate
+    outputs:
+      node-version: ${{ steps.verify-publish.outputs.node-version }}
+      dist-tag: ${{ steps.verify-publish.outputs.NPM_DIST_TAG }}
+      sha256: ${{ steps.verify-publish.outputs.sha256 }}
     name: Release validation (${{ matrix.os }})
     timeout-minutes: 15
     strategy:
@@ -57,6 +66,7 @@ jobs:
       - name: The tagged commit is on main
         run: git merge-base --is-ancestor "$RELEASE_SHA" origin/main || { echo "$RELEASE_TAG ($RELEASE_SHA) is not on origin/main"; exit 1; }
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        id: node
         with:
           node-version: "24"
           package-manager-cache: false
@@ -70,6 +80,18 @@ jobs:
         run: bun run release:stage "$RUNNER_TEMP/release-package"
       - name: Smoke-test the staged package in a clean prefix
         run: bun run release:smoke "$RUNNER_TEMP/release-package"
+      - name: Verify publish toolchain and artifact binding
+        id: verify-publish
+        if: runner.os == 'Linux'
+        env:
+          NODE_VERSION: ${{ steps.node.outputs.node-version }}
+        run: |
+          {
+            bun scripts/release.ts verify "$RUNNER_TEMP/release-package" --publish
+            echo "node-version=$NODE_VERSION"
+            sha256=$(sha256sum "$RUNNER_TEMP/release-package/package.tgz")
+            echo "sha256=${sha256%% *}"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: runner.os == 'Linux'
         with:
@@ -92,26 +114,23 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: "24"
+          node-version: ${{ needs.validate.outputs.node-version }}
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: release-${{ github.sha }}
           path: ${{ runner.temp }}/publish-package
-      - name: Verify actual toolchain and validated artifact binding
-        run: bun scripts/release.ts verify "$RUNNER_TEMP/publish-package" --publish >> "$GITHUB_ENV"
       - name: Publish only the verified tarball
-        run: npm publish "$RUNNER_TEMP/publish-package/package.tgz" --registry https://registry.npmjs.org --provenance --access public --tag "$NPM_DIST_TAG" --ignore-scripts
+        env:
+          NPM_DIST_TAG: ${{ needs.validate.outputs.dist-tag }}
+          VERIFIED_SHA256: ${{ needs.validate.outputs.sha256 }}
+        run: |
+          [[ "$VERIFIED_SHA256" =~ ^[0-9a-f]{64}$ && "$NPM_DIST_TAG" =~ ^(latest|next)$ ]]
+          printf '%s  %s\n' "$VERIFIED_SHA256" "$RUNNER_TEMP/publish-package/package.tgz" | sha256sum --check --strict
+          npm publish "$RUNNER_TEMP/publish-package/package.tgz" --registry https://registry.npmjs.org --provenance --access public --tag "$NPM_DIST_TAG" --ignore-scripts
 
   github-release:
     name: Publish the GitHub release after npm
