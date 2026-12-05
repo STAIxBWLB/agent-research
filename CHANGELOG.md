@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.9.2] - 2026-12-05
+
 - Run release verification and the documentation-stamp check outside the npm publishing job (#275, #277). Publishing runs no repository script. It checks the dist-tag, SHA-256 and Node version handed over from Linux validation, and requires npm 11.5.1 or newer on the publishing runner. Documentation stamps are checked with the shared `check-docs` from `@staix/repo-tools`. The package's commands, MCP tools and study formats are unchanged.
 
 ## [0.9.1] - 2026-12-04
