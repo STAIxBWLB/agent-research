@@ -3,7 +3,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { run } from "../src/cli.ts";
 import { card, init, scope, studyStream } from "../src/commands.ts";
-import { runAttempt, cancelAttempt } from "../src/exp/attempts.ts";
+import { ATTEMPT_BYTES, runAttempt, cancelAttempt } from "../src/exp/attempts.ts";
 import { saveCandidates, verifySubject, type Candidate } from "../src/lit/candidates.ts";
 import { passageHash } from "../src/lit/cards.ts";
 import { documentBinding } from "../src/lit/documents.ts";
@@ -74,6 +74,13 @@ test("stream snapshots are read-only while an attempt dispatch is in progress", 
   expect(current.trailer.exported).toBe(current.rows.length);
   expect(current.rows.find(row => row.type === "attempt")).toMatchObject({ type: "attempt", attemptId: attempt.id, state: "cancelled", outcome: "cancel-reason" });
   expect(JSON.stringify(current)).not.toContain("Synthetic private reason");
+});
+
+test("a foreign attempt refusal identifies the run and gives a recovery step", async () => {
+  const { dir, fake } = await setup();
+  const attempt = await runAttempt(dir, request, fake.ctx);
+  writeAtomic(join(dir, "runs", attempt.run, "attempts", `${attempt.id}.json`), JSON.stringify({ ...attempt, studyId: "foreign-study" }), ATTEMPT_BYTES);
+  await expect(studyStream(dir)).rejects.toThrow(`attempt ${attempt.id} in run ${attempt.run} belongs to a different study; archive or remove that attempt record and retry`);
 });
 
 test("stable claim ids, reference parity and snapshot replacement through CLI and MCP", async () => {
@@ -168,7 +175,9 @@ test("public is the default, private omits the question, and screening hides uns
     expect(String(error)).not.toContain(url);
   }
   writeAtomic(settings, '[stream]\nprivate = "false"\n', STUDY_BYTES);
-  await expect(studyStream(dir)).rejects.toThrow("stream.private must be true or false");
+  await expect(studyStream(dir)).rejects.toThrow(/stream.private must be true or false; fix .*stream key private/);
+  writeAtomic(settings, "[stream]\nunknown = true\n", STUDY_BYTES);
+  await expect(studyStream(dir)).rejects.toThrow(/accepts only the private setting; fix .*stream key private/);
 });
 
 test("document references need their current binding and explicit approval", async () => {

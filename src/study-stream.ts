@@ -37,7 +37,10 @@ function snapshot(dirArg: string, events: LedgerEvent[]): StreamRow[] {
   add({ type: "study", studyId: study.id, mode: study.mode, ...(settings.private ? {} : { question: study.question }) });
   if (study.mode === "experiment") {
     for (const attempt of readAttemptRecords(dir)) {
-      if (attempt.studyId !== study.id) throw new Error("study stream: attempt belongs to a different study");
+      if (attempt.studyId !== study.id) {
+        const run = persistedTextMarker(attempt.run) ? "(name withheld)" : attempt.run;
+        throw new Error(`study stream: attempt ${attempt.id} in run ${run} belongs to a different study; archive or remove that attempt record and retry`);
+      }
       add({ type: "attempt", attemptId: attempt.id, run: attempt.run, state: attempt.status, startedAt: isoAt(attempt.startedAt),
         endedAt: isoAt(attempt.endedAt), outcome: reasonClass(attempt.reason, attempt.status) ?? null });
     }
@@ -72,7 +75,10 @@ function snapshot(dirArg: string, events: LedgerEvent[]): StreamRow[] {
   return rows;
 }
 
-/** Compare the ledger around each bounded read without acquiring the study write lock. */
+/** Compare the ledger around each bounded read without acquiring the study write lock.
+ * Ponytail: file renames before a writer's ledger append can produce a mixed snapshot under the old cursor.
+ * Readers that need transaction isolation would need a writer marker that brackets those renames and the append.
+ */
 export async function streamStudy(dir: string, options: { cursor?: string; signal?: AbortSignal } = {}): Promise<StudyStream> {
   const { cursor, signal } = options;
   if (cursor !== undefined && !/^v1:(?:0|[1-9][0-9]{0,7}):[0-9a-f]{64}$/.test(cursor))

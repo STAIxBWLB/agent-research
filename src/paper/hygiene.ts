@@ -12,7 +12,7 @@ export const SETTINGS_BYTES = 64 * 1024;
 export interface HygieneHit { code: HygieneCode; start: number; end: number; section: string[]; message: string }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
-function refuse(detail: string): never { throw new Error(`study.toml: ${detail}; fix the [paper] or [review] settings (paper keys maxGroup, maxBundleRepeats, reviewRounds, blocking, requireRender; review keys surveyChecklist, readback) or remove study.toml to use the defaults`); }
+function refuse(detail: string): never { throw new Error(`study.toml: ${detail}; fix the [paper], [review] or [stream] settings (paper keys maxGroup, maxBundleRepeats, reviewRounds, blocking, requireRender; review keys surveyChecklist, readback; stream key private) or remove study.toml to use the defaults`); }
 function count(value: unknown, name: string, min: number): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > 1000) refuse(`paper.${name} must be an integer from ${min} to 1000`);
   return value;
@@ -39,9 +39,9 @@ function readStudySettings(dir: string): { paper: PaperSettings; review: ReviewS
   for (const key of Object.keys(raw)) if (key !== "paper" && key !== "review" && key !== "stream") refuse(`unknown setting ${JSON.stringify(key).slice(0, 80)}`);
   const stream = raw.stream ?? {};
   if (!isRecord(stream) || Object.keys(stream).some(key => key !== "private"))
-    throw new Error("study.toml: [stream] accepts only the private setting");
+    refuse("[stream] accepts only the private setting");
   if (stream.private !== undefined && typeof stream.private !== "boolean")
-    throw new Error("study.toml: stream.private must be true or false");
+    refuse("stream.private must be true or false");
   const review = raw.review ?? {};
   if (!isRecord(review)) refuse("review must be a table");
   for (const key of Object.keys(review)) if (key !== "surveyChecklist" && key !== "readback") refuse(`unknown setting review.${JSON.stringify(key).slice(0, 80)}`);
