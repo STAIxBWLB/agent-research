@@ -1,0 +1,12 @@
+name: Closing references
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+jobs:
+  closing-refs:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: STAIxBWLB/repo-tools/.github/workflows/closing-refs.yml@82424e6db25023884254f7dd2325189b8e6b931f
