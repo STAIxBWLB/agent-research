@@ -41,6 +41,7 @@ import { GpuAdmissionDeferred, spawnRunner } from "./exp/executor.ts";
 import { foldPlan, readPlanState, planGateBinding, prepareControl, type ControlRequest, type ControlResult } from "./plan/state.ts";
 import { setPlan } from "./plan/definition.ts";
 export { manifest } from "./manifest.ts";
+import { streamStudy } from "./study-stream.ts";
 import { exportBundle } from "./study-export.ts";
 import { existsSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -267,6 +268,7 @@ export function status(dirArg: string) {
   };
 }
 
+export const studyStream = streamStudy;
 export const studyExport = (dir: string, options: { bundle: string; list?: boolean }) => exportBundle(dir, options);
 
 export async function scope(dirArg: string, raw: unknown, ctx: Ctx) {

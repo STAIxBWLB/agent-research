@@ -44,6 +44,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "plan control", summary: "Pause, resume or control a plan node", example: "study pause --command-id pause-one --expected-revision 1", usage: "plan control <dir> <pause|resume|retry|cancel|skip> [node] --command-id ID --expected-revision N [--json]", mutates: "network", options: { "--command-id": "value", "--expected-revision": "value", ...json } },
   { name: "plan show", summary: "Show the plan, nodes and execution state", example: "study", usage: "plan show <dir> [--json]", mutates: false, options: json },
   { name: "status", summary: "Show study readiness and progress", example: "study", usage: "status <dir> [--json]", mutates: false, options: json },
+  { name: "study stream", summary: "Read incremental study rows as JSONL", example: "study --format jsonl --read-only", usage: "study stream <dir> --format jsonl --read-only [--cursor C]", mutates: false, options: { "--format": "value", "--read-only": "flag", "--cursor": "value" } },
   { name: "study export", summary: "Export a study bundle or preview its files", example: "study --bundle bundle --list", usage: "study export <dir> --bundle DIR [--list] [--json]", mutates: true, options: { "--bundle": "value", "--list": "flag", ...json } },
   { name: "scope", summary: "Set the study scope", example: "study --file scope.json", usage: "scope <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
   { name: "idea add", summary: "Record a research idea", example: "study --file idea.json", usage: "idea add <dir> --file PATH|- [--json]", mutates: true, options: { "--file": "value", ...json } },
@@ -221,6 +222,9 @@ export const FLAG_DESCRIPTIONS: Readonly<Record<string, string>> = {
 };
 
 export const FLAG_OVERRIDES: Readonly<Record<string, string>> = {
+  "study stream --format": "Emit newline-delimited JSON (jsonl)",
+  "study stream --read-only": "Require a read-only stream",
+  "study stream --cursor": "Reuse a complete snapshot cursor",
   "lit card export --format": "Render a local Markdown or CSV report",
   "executor check --run": "Verify final-only input manifests",
   "setup --root": "Pin an absolute release directory",

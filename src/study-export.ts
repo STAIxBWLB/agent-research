@@ -73,7 +73,7 @@ function project(value: unknown): unknown {
   return closed(value) ? value : undefined;
 }
 /** A parseable ISO timestamp or null. */
-const isoAt = (value: unknown): string | null => typeof value === "string" && value.length <= 64 && /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
+export const isoAt = (value: unknown): string | null => typeof value === "string" && value.length <= 64 && /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
 function reduceEvent(event: LedgerEvent) {
   const actor = { kind: ACTOR_KINDS.has(event.actor?.kind as string) ? event.actor.kind : "other", ...(event.actor.id !== undefined ? { idSha256: sha256(event.actor.id) } : {}) };
   const at = isoAt(event.at), data = reduceData(plain(event.data) ? event.data : {}, (Object.hasOwn(LEDGER_KEYS, event.type) ? LEDGER_KEYS[event.type]! : []));
@@ -94,7 +94,7 @@ const ATTEMPT_REASON_CODES = new Set([
   "nonfinite-metric", "metrics-limit", "duplicate-metric", "missing-metrics", "missing-receipt", "changed-output",
   "artifact-limit", "artifact-read", "invalid-artifact", "invalid-log-state", "missing-logs",
 ]);
-function reasonClass(reason: string | undefined, status: AttemptStatus): string | undefined {
+export function reasonClass(reason: string | undefined, status: AttemptStatus): string | undefined {
   if (reason === undefined) return undefined;
   if (status === "cancelled") return "cancel-reason";
   return ATTEMPT_REASON_CODES.has(reason) ? reason : "other";

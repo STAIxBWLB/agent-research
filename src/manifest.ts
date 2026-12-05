@@ -39,6 +39,7 @@ export const FORMAT_VERSIONS = {
   lineageAggregation: 1,
   executor: 1,
   experimentAttempt: 3,
+  studyStream: 1,
   studyBundle: 1,
 } as const;
 export const MEMORY_LEDGER_EVENTS = ["archive.exported", "skill.proposed", "skill.decided", "lesson.proposed", "lesson.decided"] as const;

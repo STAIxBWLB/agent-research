@@ -27,15 +27,21 @@ export const READBACK_MODES = ["off", "show", "require"] as const;
 export type ReadbackMode = typeof READBACK_MODES[number];
 export interface ReviewSettings { surveyChecklist?: SurveyChecklistMode; readback?: ReadbackMode }
 export function readReviewSettings(dir: string): ReviewSettings { return readStudySettings(dir).review; }
-/** One closed reader for both tables, so an unknown key in either refuses for every caller. */
-function readStudySettings(dir: string): { paper: PaperSettings; review: ReviewSettings } {
+export function readStreamSettings(dir: string): { private: boolean } { return readStudySettings(dir).stream; }
+/** One closed reader for the study settings tables. */
+function readStudySettings(dir: string): { paper: PaperSettings; review: ReviewSettings; stream: { private: boolean } } {
   const file = join(dir, "study.toml");
-  if (!existsSync(file)) return { paper: { ...DEFAULT_PAPER_SETTINGS, blocking: [] }, review: {} };
+  if (!existsSync(file)) return { paper: { ...DEFAULT_PAPER_SETTINGS, blocking: [] }, review: {}, stream: { private: false } };
   let raw: unknown;
   try { raw = Bun.TOML.parse(readTextBounded(file, SETTINGS_BYTES)); }
   catch { refuse("unreadable, non-regular, larger than 64 KiB or invalid TOML"); }
   if (!isRecord(raw)) refuse("must be a TOML table");
-  for (const key of Object.keys(raw)) if (key !== "paper" && key !== "review") refuse(`unknown setting ${JSON.stringify(key).slice(0, 80)}`);
+  for (const key of Object.keys(raw)) if (key !== "paper" && key !== "review" && key !== "stream") refuse(`unknown setting ${JSON.stringify(key).slice(0, 80)}`);
+  const stream = raw.stream ?? {};
+  if (!isRecord(stream) || Object.keys(stream).some(key => key !== "private"))
+    throw new Error("study.toml: [stream] accepts only the private setting");
+  if (stream.private !== undefined && typeof stream.private !== "boolean")
+    throw new Error("study.toml: stream.private must be true or false");
   const review = raw.review ?? {};
   if (!isRecord(review)) refuse("review must be a table");
   for (const key of Object.keys(review)) if (key !== "surveyChecklist" && key !== "readback") refuse(`unknown setting review.${JSON.stringify(key).slice(0, 80)}`);
@@ -68,7 +74,7 @@ function readStudySettings(dir: string): { paper: PaperSettings; review: ReviewS
       settings.blocking.push(code as HygieneCode);
     }
   }
-  return { paper: settings, review: reviewSettings };
+  return { paper: settings, review: reviewSettings, stream: { private: stream.private ?? false } };
 }
 
 /**

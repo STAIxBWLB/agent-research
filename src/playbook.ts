@@ -161,6 +161,8 @@ Autonomy policy
 
 Study export
 
+Use ares study stream <dir> --format jsonl --read-only [--cursor C] for lineage. Replace the study snapshot when a complete trailer has no unchanged flag. Save nextCursor only from complete trailers. A claim is a declared paper-plan point identified by claim:<studyId>:<claimId>.
+
 1. ares study export <dir> --bundle <new-or-empty-dir-outside-the-study> [--list] writes manifest.json, ledger.jsonl, attempts.jsonl, results.json, reviews.jsonl and evidence.json from committed study files only, never the executor workdir. --list names the files and writes nothing.
 2. Identities are hashes; values are metrics, seeds, statuses, exit codes, durations, counts and closed enums. Structured reviews and judge records project rubric digests, criterion IDs, scores, family labels and attestation enums. Paths, mounts, container ids, argv, env, image names (digests kept) and free text are dropped. The bundle includes content-free query-intent/review-section counts and distinct reuse source, executed/reused, fresh-evaluation and independent-sample projections; it never establishes claim support or a reuse benefit. A planted path, URL, NAME=value assignment or key-like token in any decoded key or string refuses the whole export and writes nothing; inspect the refused source, correct it through its producer workflow while preserving original evidence, then retry.
 
