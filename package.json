@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@staix/agent-hosts": "0.6.0",
-    "@staix/cli-output": "0.1.5",
+    "@staix/cli-output": "0.1.6",
     "@staix/mcp-stdio": "1.2.1"
   },
   "devDependencies": {
