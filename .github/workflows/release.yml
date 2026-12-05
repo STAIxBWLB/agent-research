@@ -113,22 +113,40 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      NPM_DIST_TAG: ${{ needs.validate.outputs.dist-tag }}
+      VERIFIED_SHA256: ${{ needs.validate.outputs.sha256 }}
+      VERIFIED_NODE_VERSION: ${{ needs.validate.outputs.node-version }}
     steps:
+      - name: Check validated publish inputs
+        run: |
+          hint='See Verify publish toolchain and artifact binding in Linux Release validation. Rerun the release workflow from the validate job.'
+          [[ "$NPM_DIST_TAG" =~ ^(latest|next)$ ]] ||
+            { echo "::error::Invalid publish dist-tag. $hint"; exit 1; }
+          [[ "$VERIFIED_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "::error::Invalid publish SHA-256. $hint"; exit 1; }
+          [[ "$VERIFIED_NODE_VERSION" =~ ^v?[0-9]+[.][0-9]+[.][0-9]+$ ]] ||
+            { echo "::error::Invalid publish Node version. $hint"; exit 1; }
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: ${{ needs.validate.outputs.node-version }}
+          node-version: ${{ env.VERIFIED_NODE_VERSION }}
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - name: Require npm 11.5.1 or newer on the publish runner
+        run: |
+          node -e '
+            const version = process.argv[1]?.match(/^([0-9]+)[.]([0-9]+)[.]([0-9]+)$/);
+            const [major, minor, patch] = version ? version.slice(1).map(Number) : [];
+            if (major > 11 || major === 11 && (minor > 5 || minor === 5 && patch >= 1)) process.exit(0);
+            console.error("::error::Publish runner requires npm >=11.5.1. Check the setup-node step and rerun the publish job with a supported Node distribution.");
+            process.exitCode = 1;
+          ' "$(npm --version)"
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: release-${{ github.sha }}
           path: ${{ runner.temp }}/publish-package
       - name: Publish only the verified tarball
-        env:
-          NPM_DIST_TAG: ${{ needs.validate.outputs.dist-tag }}
-          VERIFIED_SHA256: ${{ needs.validate.outputs.sha256 }}
         run: |
-          [[ "$VERIFIED_SHA256" =~ ^[0-9a-f]{64}$ && "$NPM_DIST_TAG" =~ ^(latest|next)$ ]]
           printf '%s  %s\n' "$VERIFIED_SHA256" "$RUNNER_TEMP/publish-package/package.tgz" | sha256sum --check --strict
           npm publish "$RUNNER_TEMP/publish-package/package.tgz" --registry https://registry.npmjs.org --provenance --access public --tag "$NPM_DIST_TAG" --ignore-scripts
 
