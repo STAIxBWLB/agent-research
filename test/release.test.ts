@@ -85,6 +85,29 @@ test("workflow gate order, aggregate, checkout pins and release smoke remain enf
   for (const workflow of [check, release]) for (const match of workflow.matchAll(/uses: actions\/checkout@([^ ]+)/g)) expect(match[1]).toBe("d23441a48e516b6c34aea4fa41551a30e30af803");
 });
 
+test("publish verifies the artifact without checkout or repository scripts", () => {
+  const release = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+  const workflow = Bun.YAML.parse(release) as { jobs: { publish: { steps: { uses?: string; run?: string }[] } } };
+  const steps = workflow.jobs.publish.steps;
+  expect(steps.flatMap(step => step.uses ? [step.uses] : []).join("\n")).not.toMatch(/^actions\/checkout(?:@|$)/m);
+  const commands = steps.flatMap(step => step.run ? [step.run] : []).join("\n");
+  expect(commands).not.toMatch(/\bbun\b|scripts\//);
+  expect(commands).toContain("sha256sum --check");
+  expect(commands).toMatch(/^\s*npm publish[^\n]* --ignore-scripts(?:\s|$)/m);
+});
+
+test("closing references use a commit-pinned reusable workflow with read-only permissions", () => {
+  const closing = readFileSync(new URL("../.github/workflows/closing-refs.yml", import.meta.url), "utf8");
+  const workflow = Bun.YAML.parse(closing) as {
+    permissions?: Record<string, string>;
+    jobs: { "closing-refs": { permissions: Record<string, string>; uses: string } };
+  };
+  const job = workflow.jobs["closing-refs"];
+  expect(workflow.permissions ?? {}).toEqual({});
+  expect(job.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+  expect(job.uses).toMatch(/^STAIxBWLB\/repo-tools\/\.github\/workflows\/closing-refs\.yml@[0-9a-f]{40}$/);
+});
+
 test("gate sanitizes file and lookup failures without losing the cause or next step", async () => {
   const f = fixture(), env = { RELEASE_TAG: f.expected.tag, RELEASE_SHA: f.expected.commit };
   const runner = async (program: "git" | "gh") => { if (program === "gh") throw new Error("private https://example.invalid/token (HTTP 403)"); return ""; };
