@@ -92,7 +92,7 @@ test("human executor checks continue after independent failures, while JSON keep
 test("every rendered command has 80-cell plain and colored goldens", () => {
   const goldens: Record<string, string[]> = {};
   for (const spec of COMMANDS) {
-    if (spec.name === "playbook" || spec.name === "mcp") continue;
+    if (spec.name === "playbook" || spec.name === "mcp" || spec.name === "study stream") continue;
     const specific = cases.find(([name]) => name === spec.name)?.[1];
     const sample = specific ?? { id: "synthetic", state: "available", changed: true, startedAt: "2026-01-01T00:00:00Z" };
     const example = spec.example?.split(" ") ?? [];

@@ -2,7 +2,7 @@ import { figureCoverage, validateFigures, type PaperFigure } from "./figures.ts"
 import { resolvePointEvidence, pointEvidenceAdvice, type PointEvidenceResolution } from "./point-evidence.ts";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { commit, openStudy, plain, readBytesBounded, readLedger, sha256, type Actor } from "../study.ts";
+import { commit, openStudy, plain, readBytesBounded, readLedger, sha256, type Actor, type LedgerEvent } from "../study.ts";
 import { isVerified, loadCandidates, type Candidate } from "../lit/candidates.ts";
 import { isSurveyEvidenceKey, loadSurveyEvidence } from "./survey-evidence.ts";
 import { referenceEligibility } from "../lit/documents.ts";
@@ -200,7 +200,7 @@ function currentCandidates(dir: string): Candidate[] {
 function surveyKeys(dir: string): ReadonlySet<string> | undefined {
   return openStudy(dir).study.mode === "survey" ? new Set(loadSurveyEvidence(dir).map(row => row.key)) : undefined;
 }
-function snapshot(dir: string, candidates: Candidate[] | undefined, strictReferences: boolean): PaperPlanSnapshot | undefined {
+function snapshot(dir: string, candidates: Candidate[] | undefined, strictReferences: boolean, events?: LedgerEvent[]): PaperPlanSnapshot | undefined {
   // An absent optional plan must not impose new restrictions on a legacy manuscript location.
   if (!metadata(join(resolve(dir), "paper", "plan.json"))) return undefined;
   const target = address(dir);
@@ -212,13 +212,13 @@ function snapshot(dir: string, candidates: Candidate[] | undefined, strictRefere
   catch { invalid("paper/plan.json is not valid UTF-8 JSON"); }
   if (!plain(raw) || (raw.v !== 1 && raw.v !== 2 && raw.v !== 3 && raw.v !== 4)) invalid("stored plan must carry supported v: 1, v: 2, v: 3 or v: 4; use paper plan set to version an unversioned input, or a compatible ares reader while keeping unsupported version bytes unchanged");
   const resolver: PaperPointEvidenceResolver = strictReferences ? ref => resolvePointEvidence(target.dir, ref) : () => ({ resolved: true });
-  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true, referenceEligibility(readLedger(target.dir)), !strictReferences, surveyKeys(target.dir));
+  const plan = validatePaperPlan(raw, candidates ?? currentCandidates(target.dir), resolver, true, referenceEligibility(events ?? readLedger(target.dir)), !strictReferences, surveyKeys(target.dir));
   if (plan.v !== raw.v) invalid("stored plan version does not match its declared content; use paper plan set to normalize the known plan format");
   return { plan, sha256: sha256(bytes) };
 }
 export function readPaperPlanSnapshot(dir: string, candidates?: Candidate[]): PaperPlanSnapshot | undefined { return snapshot(dir, candidates, true); }
 /** Paper check validates plan structure and reports citation and evidence drift against its current reference snapshot. */
-export function readPaperPlanCheckSnapshot(dir: string, candidates?: Candidate[]): PaperPlanSnapshot | undefined { return snapshot(dir, candidates, false); }
+export function readPaperPlanCheckSnapshot(dir: string, candidates?: Candidate[], events?: LedgerEvent[]): PaperPlanSnapshot | undefined { return snapshot(dir, candidates, false, events); }
 export function readPaperPlan(dir: string, candidates?: Candidate[]): PaperPlan | undefined { return readPaperPlanSnapshot(dir, candidates)?.plan; }
 export function paperPlanCoverage(plan: PaperPlan, candidates: Candidate[], eligible = isVerified): { routed: number; total: number } {
   const routed = new Set(plan.sections.flatMap(section => section.cites)), included = candidates.filter(candidate => candidate.status === "included");

@@ -299,6 +299,13 @@ export function appendEvent(dir: string, actor: Actor, type: string, data: Recor
   return commit(dir, [], [{ actor, type, data }])[0]!;
 }
 
+/** Read bounded ledger bytes for replay or snapshot comparison. */
+export function readLedgerBytes(dir: string): Buffer {
+  const path = join(dir, "ledger.jsonl");
+  if (!existsSync(path)) return Buffer.alloc(0);
+  return readBytesBounded(path, LEDGER_BYTES);
+}
+
 /** Read the whole ledger; a malformed line fails closed with its line number. */
 export function readLedger(dir: string): LedgerEvent[] {
   const path = join(dir, "ledger.jsonl");

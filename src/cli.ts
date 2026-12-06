@@ -254,6 +254,13 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     }
     case "plan show": count(spec, positional, 1); result = ops.planShow(positional[0]!); break;
     case "status": count(spec, positional, 1); result = ops.status(positional[0]!); break;
+    case "study stream": {
+      count(spec, positional, 1);
+      if (str("--format") !== "jsonl" || flags["--read-only"] !== true) throw new UsageError("study stream: pass --format jsonl --read-only");
+      const cursor = str("--cursor");
+      const { rows, trailer } = await ops.studyStream(positional[0]!, { ...(cursor === undefined ? {} : { cursor }), ...(io.signal ? { signal: io.signal } : {}) });
+      return { text: [...rows, trailer].map(row => JSON.stringify(row)).join("\n"), code: 0 };
+    }
     case "study export": {
       count(spec, positional, 1); const bundle = str("--bundle");
       if (bundle === undefined) throw new UsageError("study export: --bundle DIR is required; pass a new or empty output directory");
@@ -645,7 +652,8 @@ async function readStdinBounded(): Promise<string> {
 
 export async function main(args: string[]): Promise<number> {
   const stop = new AbortController(), interrupt = () => stop.abort();
-  if (args[0] === "run") { process.on("SIGINT", interrupt); process.on("SIGTERM", interrupt); }
+  const stream = args[0] === "study" && args[1] === "stream";
+  if (args[0] === "run" || stream) { process.on("SIGINT", interrupt); process.on("SIGTERM", interrupt); }
   const env = process.env;
   const cli: CliOutput = {
     options: {},
@@ -670,6 +678,6 @@ export async function main(args: string[]): Promise<number> {
     }
     return usage ? 2 : 1;
   } finally {
-    if (args[0] === "run") { process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt); }
+    if (args[0] === "run" || stream) { process.off("SIGINT", interrupt); process.off("SIGTERM", interrupt); }
   }
 }
