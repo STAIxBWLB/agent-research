@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.10.0] - 2026-12-06
+
+### N-1 compatibility with 0.9.2
+
+- **CLI** 0.10.0 exposes 112 commands and retains all 111 names and usage forms from published 0.9.2. It adds `study stream`.
+- **MCP tools** 0.10.0 exposes 107 tools and retains all 106 names and `readOnly` values from published 0.9.2. It adds the read-only `ares_study_stream` tool.
+- **Study and ledger formats** Study v2 and the v1 ledger envelope are unchanged, and the stream writes nothing to the study. The new optional `[stream]` table in `study.toml` is the one limit: N-1 (0.9.2) refuses a `study.toml` that contains it as an unknown setting. Remove the table before using 0.9.2 on that study.
+
 - Add the read-only study stream on CLI and MCP for incremental attempt, claim, evidence edge and verified reference collection (#282).
 
 ## [0.9.2] - 2026-12-05

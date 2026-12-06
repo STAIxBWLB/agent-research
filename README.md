@@ -1040,7 +1040,7 @@ The tag workflow first waits up to 30 minutes for the exact commit's main-push `
 
 Publication runs only when `NPM_PUBLISH_ENABLED` is `true` and a reviewer approves `npm-production`. It uses Node 24 and npm 11.5.1 or newer with [npm OIDC trusted publishing](https://docs.npmjs.com/trusted-publishers), without an npm token. The owner manages trusted-publisher settings, environment approval and branch protection requiring `ci-ok`; the scripts do not change those settings.
 
-N-1 for the 0.9 line is 0.8.0, the latest published patch of the 0.8 line. The installed-package check verifies that the current 0.9.x candidate retains all 104 CLI command names and usage forms and all 99 MCP tool names and `readOnly` values. It also checks representative study and ledger reads, existing no-input design approval, card-passage study reads, and harness round and gate reads without rewriting bytes. The networked `n1` job feeds the required `ci-ok` check. See the [0.9.0 CHANGELOG](CHANGELOG.md#n-1-compatibility-with-080) for per-feature compatibility limits.
+N-1 for the 0.10 line is 0.9.2, the latest published patch of the 0.9 line. The installed-package check verifies that the current 0.10.x candidate retains all 111 CLI command names and usage forms and all 106 MCP tool names and `readOnly` values. It also checks representative study and ledger reads, existing no-input design approval, card-passage study reads, and harness round and gate reads without rewriting bytes. The networked `n1` job feeds the required `ci-ok` check. See the [0.10.0 CHANGELOG](CHANGELOG.md#n-1-compatibility-with-092) for per-feature compatibility limits.
 
 ## Development
 
