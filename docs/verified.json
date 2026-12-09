@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "documents": {
     "README.md": {
-      "verifiedAgainst": "dae397b9ba2e1d43ce1cc5bb0a6cfa37fa77e9da",
+      "verifiedAgainst": "82b586a569a0fdcbab2eb25a0f14c5ab662e3ee7",
       "paths": [
         "src/",
         "bin/",
