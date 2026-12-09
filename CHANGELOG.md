@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.10.1] - 2026-12-09
+
+- Pin `@staix/agent-hosts` to 0.7.0 (#280). The package adds Kiro to its host table. `ares setup` keeps its seven targets, and `setup all` behaves as before.
+- Pin `@staix/cli-output` to 0.1.6 (#281). Its TypeScript code is identical to 0.1.5, so terminal output is unchanged. The installed-package fixture test now replays the package's updated width and wrap cases, including Arabic Lam-Alef as two cells and Indic conjuncts.
+
 ## [0.10.0] - 2026-12-06
 
 ### N-1 compatibility with 0.9.2
