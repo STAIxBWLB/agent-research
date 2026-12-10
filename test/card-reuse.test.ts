@@ -1,3 +1,4 @@
+import { ARX, DOI, UNVERIFIED, study } from "./card-reuse-fixture.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -12,11 +13,9 @@ import { checkPaper } from "../src/paper/check.ts";
 import { readLedger } from "../src/study.ts";
 import type { ProcessRequest, ProcessRunner } from "../src/exp/executor.ts";
 import { createVaultClient } from "../src/memory/vault-cards.ts";
-import { fakeHttp, fixture, ok, searchRoutes, status, tempDir } from "./helpers.ts";
+import { tempDir } from "./helpers.ts";
 
-const person = { kind: "person" as const };
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const ARX = "arxiv:2502.04321", DOI = "doi:10.1234/jrl.2024.001", UNVERIFIED = "arxiv:2501.01234";
 
 /**
  * A fake vault-mem CLI over in-memory notes that mirrors vmem 0.5.1: search matches the body plus the frontmatter
@@ -58,24 +57,6 @@ function fakeVault(notes: Record<string, string>) {
 }
 const reference = (key: string, value: string, extra = "", title = "Reference") => `---\ntype: reference\n${key}: ${value}\n${extra}---\n\n# ${title}\n\nSynthetic note.\n`;
 
-async function study() {
-  const dir = join(tempDir(), "s");
-  ops.init(dir, { question: "Q?", autonomy: "auto" }, { actor: person });
-  const fake = fakeHttp([
-    ...searchRoutes(),
-    ["https://api.crossref.org/works/10.1234/jrl.2024.001", ok(fixture("crossref.json"))],
-    ["https://api.crossref.org/", status(404)],
-    ["https://doi.org/", status(404)],
-    ["https://api.datacite.org/dois/10.5555/budget.2025.7", ok(fixture("datacite.json"))],
-    ["https://export.arxiv.org/api/query?id_list=", ok(fixture("arxiv-search.xml"))],
-  ]);
-  const ctx = { actor: person, http: fake.http, sleep: async () => {} };
-  await ops.scope(dir, { question: "Q?" }, ctx);
-  await ops.search(dir, "agent review", {}, ctx);
-  await ops.screen(dir, [DOI, ARX, UNVERIFIED], "include", undefined, ctx);
-  await ops.verify(dir, [], ctx);
-  return { dir, ctx };
-}
 // The arXiv note carries only arxiv_id in frontmatter and the paper title in its text; real vmem search indexes doi and
 // citekey but never arxiv_id, so it must be found by title and then matched on arxiv_id exactly.
 const vaultNotes = () => ({ "arxiv-ref.md": reference("arxiv_id", "2502.04321", "", "Cross-Family Review of Generated Papers"), "doi-ref.md": reference("doi", "10.1234/jrl.2024.001"), "other.md": reference("arxiv_id", "2401.00002", "", "Cross-Family Review of Generated Papers") });

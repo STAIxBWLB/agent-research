@@ -12,15 +12,16 @@ const allowedDependencies = new Map([
   ["@staix/agent-hosts", { file: join("src", "setup.ts"), version: "0.7.0" }],
   ["@staix/mcp-stdio", { file: join("src", "mcp.ts"), version: "1.2.1" }],
 ]);
-function inspect(dir: string) {
+const ttyModules = new Set(["readline", "readline/promises", "tty"]);
+function inspect(dir: string, runtime: boolean) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const file = join(dir, entry.name);
-    if (entry.isDirectory()) { inspect(file); continue; }
-    if (!file.endsWith(".ts")) continue;
+    if (entry.isDirectory()) { inspect(file, runtime); continue; }
+    if (!/\.(?:[cm]?ts|[cm]?js)$/.test(file)) continue;
     const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
     const sourcePath = relative(root, file);
     function visit(node: ts.Node) {
-      if (sourcePath !== join("src", "cli.ts") && sourcePath !== join("src", "session.ts")) {
+      if (runtime && sourcePath !== join("src", "cli.ts") && sourcePath !== join("src", "session.ts")) {
         const property = ts.isPropertyAccessExpression(node) ? node.name.text
           : ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : undefined;
         if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
@@ -28,10 +29,22 @@ function inspect(dir: string) {
           (property === "env" || property === "cwd" || property === "chdir"))
           errors.push(`${file}: use scoped environment or cwd helpers for MCP-reachable code`);
       }
+      if (ts.isCallExpression(node)) {
+        let callee: ts.Expression = node.expression;
+        while (ts.isParenthesizedExpression(callee) || ts.isNonNullExpression(callee) ||
+          ts.isAsExpression(callee) || ts.isTypeAssertionExpression(callee) || ts.isSatisfiesExpression(callee)) callee = callee.expression;
+        const name = ts.isPropertyAccessExpression(callee) ? callee.name.text
+          : ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression.text
+          : ts.isIdentifier(callee) ? callee.text : undefined;
+        if (name === "setRawMode") errors.push(`${file}: forbidden TTY call setRawMode`);
+      }
       let spec: ts.Expression | undefined;
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) spec = node.moduleSpecifier;
       if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) spec = node.arguments[0];
-      if (spec) {
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) spec = node.moduleReference.expression;
+      if (spec && ts.isStringLiteralLike(spec) && ttyModules.has(spec.text.replace(/^node:/, ""))) {
+        errors.push(`${file}: forbidden TTY dependency ${spec.text}`);
+      } else if (spec && runtime) {
         if (!ts.isStringLiteral(spec)) errors.push(`${file}: nonliteral import`);
         else if (!(spec.text.startsWith(".") || builtins.has(spec.text) || spec.text.startsWith("bun:") || allowedDependencies.get(spec.text)?.file === relative(root, file))) errors.push(`${file}: forbidden dependency ${spec.text}`);
       }
@@ -40,7 +53,8 @@ function inspect(dir: string) {
     visit(source);
   }
 }
-inspect(join(root, "src"));
+inspect(join(root, "src"), true);
+inspect(join(root, "bin"), false);
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 if (Object.keys(pkg.dependencies ?? {}).length !== allowedDependencies.size) {
   errors.push("unexpected runtime dependency count");
