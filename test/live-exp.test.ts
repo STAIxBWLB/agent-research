@@ -11,7 +11,7 @@ import { mkdirSync } from "node:fs";
 import { ATTEMPT_BYTES } from "../src/exp/attempts.ts";
 
 test("live executor selection requires an SSH alias and pinned image before any execution", () => {
-  expect(parseLiveOptions(["--host", "dgx-h100-2"])).toEqual({ host: "dgx-h100-2", image: DEFAULT_LIVE_IMAGE });
+  expect(parseLiveOptions(["--host", "synthetic-host"])).toEqual({ host: "synthetic-host", image: DEFAULT_LIVE_IMAGE });
   for (const args of [[], ["--host"], ["--host", "-oProxyCommand=bad"], ["--host", "user@host"], ["--host", "synthetic", "--image", "busybox:latest"], ["--host", "synthetic", "--host", "other"], ["--host", "synthetic", "--unexpected"]]) expect(() => parseLiveOptions(args)).toThrow();
 });
 test("live fixture repository records distinct full commits independent of the later worktree", async () => {

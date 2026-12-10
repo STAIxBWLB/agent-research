@@ -160,7 +160,7 @@ Requires Docker on the executor host and, for SSH execution, a configured SSH al
 ares init experiment --question "Does this candidate improve the declared metric?" --mode experiment
 # Write experiment/task/task.md and experiment/task/evaluator/ before setting the protocol.
 ares protocol experiment --file protocol.json
-ares executor set experiment --kind ssh --host dgx-h100-2 --workdir /private/owned/ares
+ares executor set experiment --kind ssh --host gpu-host --workdir /private/owned/ares
 # Or: ares executor set experiment --kind local --workdir /private/owned/ares
 ares executor check experiment
 ares gate approve experiment design
@@ -1051,4 +1051,4 @@ bun install --frozen-lockfile
 bun run check   # typecheck, boundary check, README facts, doc stamps, tests (no network), package dry-run
 ```
 
-Live executor acceptance is separate from the offline gate. From a checkout with the configured SSH executor, run `bun scripts/live-exp.ts --host dgx-h100-2`. It uses a CPU-only synthetic Git repository, checks commit-specific scores, evaluator isolation, oversized logs, read-only log retrieval and archive containment, and prints a bounded summary. It removes its labeled containers and leaves private artifacts for inspection. The recorded A2 live proof is in [PR #14](https://github.com/STAIxBWLB/agent-research/pull/14); it covers that dgx Docker configuration, not every host or the local backend.
+Live executor acceptance is separate from the offline gate. From a checkout with the configured SSH executor, run `bun scripts/live-exp.ts --host gpu-host`. It uses a CPU-only synthetic Git repository, checks commit-specific scores, evaluator isolation, oversized logs, read-only log retrieval and archive containment, and prints a bounded summary. It removes its labeled containers and leaves private artifacts for inspection. The recorded A2 live proof is in [PR #14](https://github.com/STAIxBWLB/agent-research/pull/14); it covers the remote host's Docker configuration, not every host or the local backend.
