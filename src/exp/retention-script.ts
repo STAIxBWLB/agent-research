@@ -206,11 +206,12 @@ def ref_for(entry):
 def archive_path(store,aid):
     ident(aid,'attempt')
     return os.path.join(store,'archive',aid[:2],aid+'.json')
-def immutable(path,value,bound=MAX_META,pending=None):
+def immutable(path,value,bound=MAX_META,pending=None,publish=True):
     if os.path.lexists(path):
         if read_bytes(path,bound)!=encoded(value): fail('immutable retention provenance mismatch')
-    else:
+    elif publish:
         atomic(path,value,bound,pending);os.chmod(path,0o400)
+    elif len(encoded(value))>bound: fail('retention metadata bound exceeded')
 def read_archive(store,aid):
     path=archive_path(store,aid)
     if not os.path.lexists(path): return None
@@ -259,27 +260,37 @@ def all_entries(state,store):
     for aid,record in archives(store):
         if aid in state['attempts']: continue
         for entry in record['entries'].values(): yield effective_entry(entry,store)
-def find_entry(ref,state,store):
+def find_entry(ref,state,store,projected=None):
     k=key(ref)
     entry=state['entries'].get(k)
     if entry is None:
-        archive=read_archive(store,ref['attemptId'])
+        aid=ref['attemptId']
+        archive=projected[aid] if projected is not None and aid in projected else read_archive(store,aid)
         entry=archive['entries'].get(k) if archive else None
     if entry and (entry['attemptId']!=ref['attemptId'] or entry['stage']!=ref['stage']): fail('retention index provenance mismatch')
     return effective_entry(entry,store) if entry else None
-def compact(state,store):
+def compact(state,store,publish=True):
     released=[aid for aid,a in state['attempts'].items() if not a['active'] and a['reservation']==0]
     if not released: return
-    base=mkdir(os.path.join(store,'archive'))
+    projected={} if not publish else None
+    base=os.path.join(store,'archive');quarantine=os.path.join(store,'quarantine')
+    if publish: mkdir(base)
+    elif os.path.lexists(base): physical(base,True)
     for aid in released:
         entries={k:e for k,e in state['entries'].items() if e['attemptId']==aid}
         if len(entries)>16: fail('unsupported released attempt stage count; retain the original index for compatible recovery')
         record={'v':1,'attemptId':aid,'reservation':state['attempts'][aid],'entries':entries}
-        prefix=mkdir(os.path.join(base,aid[:2]));quarantine=mkdir(os.path.join(store,'quarantine'))
-        immutable(archive_path(store,aid),record,ARCHIVE_BYTES,os.path.join(quarantine,'archive-'+aid+'.pending'))
+        prefix=os.path.join(base,aid[:2])
+        if publish: mkdir(prefix);mkdir(quarantine)
+        else:
+            if os.path.lexists(prefix): physical(prefix,True)
+            if os.path.lexists(quarantine): physical(quarantine,True)
+        immutable(archive_path(store,aid),record,ARCHIVE_BYTES,os.path.join(quarantine,'archive-'+aid+'.pending'),publish)
+        if projected is not None: projected[aid]=record
     # Publishing a shard before removing its active-index rows is crash-safe: readers deduplicate by attempt id.
     for aid in released: del state['attempts'][aid]
     state['entries']={k:e for k,e in state['entries'].items() if e['attemptId'] not in released}
+    return projected
 
 def manifest_for(ref,state,store):
     k=key(ref);hexhash(ref['sha256'])
@@ -375,7 +386,10 @@ def perform(q):
         if state.get('v')!=1: fail('unsupported retention state')
         def save():
             compact(state,store);atomic(state_path,state,STATE_BYTES)
-        if op not in ('inspect','verify','snapshot','lookup'): compact(state,store)
+        # A prune preview hashes the same compacted state, with unpublished shards resolved from memory.
+        projected=None
+        if op=='prune' and q.get('fingerprint') is None: projected=compact(state,store,publish=False)
+        elif op not in ('inspect','verify','snapshot','lookup'): compact(state,store)
         def usage():
             used=0;administrative=0
             for entry in all_entries(state,store): used+=entry['bytes'];administrative+=entry.get('_adminBytes',0)
@@ -426,10 +440,10 @@ def perform(q):
             keys=[key(ref) for ref in refs]
             if len(keys)!=len(set(keys)): fail('duplicate prune references')
             for ref in refs:
-                k=key(ref);entry=find_entry(ref,state,store)
+                k=key(ref);entry=find_entry(ref,state,store,projected)
                 if not entry or entry['sha256']!=hexhash(ref['sha256']): fail('prune source identity missing')
                 if state['attempts'].get(entry['attemptId'],{}).get('active',False) or any(a['active'] and k in a['consumers'] for a in state['attempts'].values()): fail('active producer or consumer prevents prune')
-            fingerprint=digest(encoded({'state':state,'refs':sorted(refs,key=key),'entries':[find_entry(ref,state,store) for ref in sorted(refs,key=key)]}))
+            fingerprint=digest(encoded({'state':state,'refs':sorted(refs,key=key),'entries':[find_entry(ref,state,store,projected) for ref in sorted(refs,key=key)]}))
             if q.get('fingerprint') is None: return {'op':op,'fingerprint':fingerprint,'pruned':0}
             if q['fingerprint']!=fingerprint: fail('stale prune fingerprint')
             # Immutable tombstones precede byte deletion; a crash cannot expose half-disposed payloads.
