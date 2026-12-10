@@ -1,3 +1,4 @@
+import { spyOn } from "bun:test";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -10,10 +11,14 @@ function checkHost(host: string): void {
   throw new Error(`Test network blocked: ${host}`);
 }
 
+function checkProxy(proxy: Bun.FetchProxyOption | undefined): void {
+  if (proxy) checkHost(new URL(typeof proxy === "object" && !(proxy instanceof URL) ? proxy.url : proxy).hostname);
+}
+
 const fetchImpl = globalThis.fetch;
 globalThis.fetch = Object.assign(async (input: Request | URL | string, init?: BunFetchRequestInit) => {
   const proxy = init?.proxy;
-  if (proxy) checkHost(new URL(typeof proxy === "object" && !(proxy instanceof URL) ? proxy.url : proxy).hostname);
+  checkProxy(proxy);
   const transport = { proxy: proxy ?? false, unix: init?.unix, tls: init?.tls };
   let request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
   for (let redirects = 0; ; redirects++) {
@@ -50,6 +55,25 @@ globalThis.fetch = Object.assign(async (input: Request | URL | string, init?: Bu
   },
 });
 
+// Bun.fetch is non-writable and non-configurable. Bun's test spy can replace the native slot.
+Object.assign(spyOn(Bun, "fetch").mockImplementation(globalThis.fetch), {
+  preconnect: globalThis.fetch.preconnect,
+});
+
+const bunConnect = Bun.connect;
+Bun.connect = (async (options: Bun.TCPSocketConnectOptions<unknown> | Bun.UnixSocketOptions<unknown>) => {
+  if ("hostname" in options) checkHost(options.hostname);
+  return Reflect.apply(bunConnect, Bun, [options]);
+}) as typeof bunConnect;
+
+globalThis.WebSocket = new Proxy(globalThis.WebSocket, {
+  construct(target, args, newTarget) {
+    checkHost(new URL(String(args[0])).hostname);
+    checkProxy(args[1]?.proxy);
+    return Reflect.construct(target, args, newTarget);
+  },
+});
+
 type SocketOptions = { host?: string; path?: string };
 function checkSocket(args: unknown[]): void {
   const normalized = Array.isArray(args[0]) ? args[0] : args;
@@ -73,14 +97,24 @@ tls.connect = function (...args: unknown[]) {
 } as typeof tlsConnect;
 
 type HttpOptions = { hostname?: string; host?: string; socketPath?: string };
+function checkHttp([input, overrides]: unknown[]): void {
+  const url = typeof input === "string" || input instanceof URL ? new URL(input) : undefined;
+  const options = (url ? overrides : input) as HttpOptions | undefined;
+  if (!options?.socketPath) checkHost(options?.hostname || options?.host || url?.hostname || "localhost");
+}
+
+http.ClientRequest = new Proxy(http.ClientRequest, {
+  construct(target, args, newTarget) {
+    checkHttp(args);
+    return Reflect.construct(target, args, newTarget);
+  },
+});
+
 for (const module of [http, https]) {
   for (const method of ["request", "get"] as const) {
     const send = module[method];
     module[method] = function (...args: unknown[]) {
-      const [input, overrides] = args;
-      const url = typeof input === "string" || input instanceof URL ? new URL(input) : undefined;
-      const options = (url ? overrides : input) as HttpOptions | undefined;
-      if (!options?.socketPath) checkHost(options?.hostname || options?.host || url?.hostname || "localhost");
+      checkHttp(args);
       return Reflect.apply(send, module, args);
     } as typeof send;
   }
