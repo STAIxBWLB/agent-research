@@ -73,6 +73,40 @@ test("retention reservations include in-flight capacity; prune refuses active re
   expect(existsSync(join(f.root, studyId, ".retained", "objects", attemptId, "prepare", "manifest.json"))).toBe(true);
 });
 
+test.each([false, true])("prune preview leaves released store bytes unchanged (intervening reservation: %s)", async intervening => {
+  const f = fixture();
+  writeFileSync(join(f.source, "rows.txt"), "synthetic rows");
+  await f.run({ op: "reserve", attemptId } as Omit<RetentionRequest, "studyId">);
+  const sealed = await f.seal(), ref: RetainedRef = { attemptId, stage: "prepare", sha256: sealed.sha256! };
+  const store = join(f.root, studyId, ".retained"), stateFile = join(store, "state.json");
+  // Model an index with a released row still awaiting compaction.
+  const state = JSON.parse(readFileSync(stateFile, "utf8"));
+  state.attempts[attemptId] = { reservation: 0, active: false, consumers: [] };
+  writeFileSync(stateFile, JSON.stringify(state));
+
+  function snapshot(dir: string): unknown[] {
+    return readdirSync(dir).sort().map(name => {
+      const path = join(dir, name);
+      return [name, lstatSync(path).isDirectory() ? snapshot(path) : readFileSync(path)];
+    });
+  }
+  const before = snapshot(store);
+  const prune = { op: "prune" as const, refs: [ref] };
+  const preview = await f.run(prune);
+  expect(preview.pruned).toBe(0);
+  expect(preview.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  expect(snapshot(store)).toEqual(before);
+
+  const confirm = { ...prune, fingerprint: preview.fingerprint };
+  if (intervening) {
+    await f.run({ op: "reserve", attemptId: otherId } as Omit<RetentionRequest, "studyId">);
+    await expect(f.run(confirm)).rejects.toThrow("stale prune fingerprint");
+    return;
+  }
+  expect(await f.run(confirm)).toMatchObject({ fingerprint: preview.fingerprint, pruned: 1 });
+  expect((await f.run({ op: "inspect" })).entries?.[0]?.tombstone).toBe(true);
+});
+
 test("retention refuses links, missing declared bytes, invalid termination and same-user source tampering", async () => {
   const f = fixture(); writeFileSync(join(f.source, "rows.txt"), "synthetic rows");
   await f.run({ op: "reserve", attemptId } as Omit<RetentionRequest, "studyId">);
