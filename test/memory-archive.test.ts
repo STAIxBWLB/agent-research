@@ -1,3 +1,4 @@
+import { setup } from "./archive-fixture.ts";
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -6,21 +7,12 @@ import { run } from "../src/cli.ts";
 import { canonical } from "../src/plan/state.ts";
 import { previewArchive } from "../src/memory/archive.ts";
 import { deriveLessons, readLessonSources } from "../src/memory/lessons.ts";
-import { appendEvent, commit, readLedger, sha256 } from "../src/study.ts";
-import { fakeRunner, tempDir, deferred } from "./helpers.ts";
+import { appendEvent, readLedger, sha256 } from "../src/study.ts";
+import { fakeRunner, deferred } from "./helpers.ts";
 import type { ProcessResult } from "../src/exp/executor.ts";
 
 const actor = { kind: "agent" as const, id: "synthetic-agent" }, secret = "PRIVATE AMEM OUTPUT", first = "a".repeat(32), second = "b".repeat(32);
 const result = (id: string): ProcessResult => ({ exitCode: 0, stdout: JSON.stringify({ id, kind: "fail", private: secret }), stderr: secret });
-async function setup(count = 2) {
-  const dir = tempDir(); ops.init(dir, { question: "Synthetic question", mode: "experiment" }, { actor });
-  const pending = Array.from({ length: count }, (_, i) => [
-    { actor, type: "idea.added", data: { idea: { id: `idea-${i}`, title: `Synthetic title ${i}`, hypothesis: "Synthetic hypothesis" } } },
-    { actor, type: "idea.decided", data: { id: `idea-${i}`, decision: "pivot", reason: "Synthetic failure", attempts: [], cause: "Synthetic cause", retryWhen: "Synthetic new evidence" } },
-  ]).flat();
-  if (pending.length) commit(dir, [], pending);
-  return dir;
-}
 function ledger(dir: string) { return readFileSync(join(dir, "ledger.jsonl"), "utf8"); }
 
 test("preview contains exact pending notes and a canonical full-list fingerprint without writes or processes", async () => {

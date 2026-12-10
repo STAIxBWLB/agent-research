@@ -1,41 +1,11 @@
+import { base, fingerprint, refs, study, transport } from "./retention-command-fixture.ts";
 import { run as runCli } from "../src/cli.ts";
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { COMMANDS } from "../src/commands-table.ts";
-import { executorSet, init, protocol, retentionInspect, retentionPrune } from "../src/commands.ts";
+import { init, retentionInspect, retentionPrune } from "../src/commands.ts";
 import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
 import { prepareCommit, readLedger, sha256 } from "../src/study.ts";
-import type { ProcessRequest, ProcessRunner } from "../src/exp/executor.ts";
-import type { RetainedRef } from "../src/exp/retention.ts";
-import { fakeHttp, tempDir } from "./helpers.ts";
-
-const fingerprint = "a".repeat(64), refs: RetainedRef[] = [{ attemptId: "b".repeat(16), stage: "prepare", sha256: "c".repeat(64) }];
-const base = { actor: { kind: "person" as const }, http: fakeHttp([]).http };
-function transport() {
-  const requests: Record<string, unknown>[] = [];
-  let failure: string | undefined, malformed = false;
-  const runner: ProcessRunner = async (request: ProcessRequest) => {
-    if (!(request.stdin instanceof Uint8Array) && typeof request.stdin !== "string") throw new Error("synthetic request requires bounded JSON stdin");
-    const raw = JSON.parse(typeof request.stdin === "string" ? request.stdin : new TextDecoder().decode(request.stdin)) as Record<string, unknown>;
-    requests.push(raw);
-    if (failure) return { exitCode: 1, stdout: JSON.stringify({error: failure}), stderr: "synthetic private diagnostic" };
-    const response = raw.op === "inspect" ? { op: "inspect", entries: [], usedBytes: 0, reservedBytes: 0, capBytes: 1024 * 1024 * 1024 }
-      : { op: "prune", fingerprint, pruned: raw.fingerprint === undefined ? 0 : malformed ? 0 : 1 };
-    return { exitCode: 0, stdout: JSON.stringify(response), stderr: "" };
-  };
-  return { runner, requests, fail: (reason: string | undefined) => {failure = reason;}, malformed: () => {malformed = true;} };
-}
-async function study(autonomy = "auto", withProtocol = true, mode = "experiment") {
-  const dir = tempDir(); init(dir, { question: "Synthetic retained evidence?", mode, autonomy }, base);
-  await executorSet(dir, {v: 1, kind: "local", workdir: "/synthetic/executor"}, base);
-  if (withProtocol) {
-    mkdirSync(join(dir, "task", "evaluator"), {recursive: true});
-    writeFileSync(join(dir, "task", "task.md"), "synthetic task");
-    await protocol(dir, {v: 1, method: "synthetic", candidate: {image: `synthetic@sha256:${"d".repeat(64)}`, command: ["run"]}, evaluator: {image: `synthetic@sha256:${"e".repeat(64)}`, command: ["evaluate"]}, metrics: [{name: "score", unit: "points", direction: "max"}], seeds: [0], limits: {cpus: 1, memoryMb: 128, pidsLimit: 64, wallSeconds: 60, gpus: 0}, network: "none", budget: {maxAttempts: 2, maxWallHours: 1, maxGpuHours: 0}}, base);
-  }
-  return dir;
-}
+import { tempDir } from "./helpers.ts";
 
 test("retention commands and MCP expose bounded closed inspect/prune parity", async () => {
   expect(COMMANDS.find(c => c.name === "retention inspect")?.mutates).toBe("network");
@@ -90,7 +60,6 @@ test("invalid reference selection and unsupported study mode refuse before execu
   expect(fake.requests).toEqual([]);
 });
 
-
 test("retention inventory pages are shared by CLI and MCP and reject unsafe bounds before transport", async () => {
   const dir = await study(), fake = transport(), ctx = { ...base, runner: fake.runner }, server = createAresMcp({}, base.http, { runner: fake.runner });
   expect(await server.handlers.ares_retention_inspect!({ study: dir, offset: 200, limit: 25 })).toEqual(await retentionInspect(dir, ctx, { offset: 200, limit: 25 }));
@@ -101,7 +70,6 @@ test("retention inventory pages are shared by CLI and MCP and reject unsafe boun
   for (const options of [{ offset: -1 }, { offset: 16000001 }, { limit: 0 }, { limit: 501 }]) await expect(retentionInspect(dir, ctx, options)).rejects.toThrow("offset");
   expect(fake.requests).toHaveLength(before);
 });
-
 
 test("prune can retain exact witnesses for all 500 maximum-width references within one event", async () => {
   const dir = await study(), selected = Array.from({length: 500}, (_, index) => ({attemptId: (index + 1).toString(16).padStart(16, "0"), stage: "s".repeat(32), sha256: "a".repeat(64)}));
