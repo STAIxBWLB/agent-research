@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, mock, test } from "bun:test";
 import { ClientRequest, get as httpGet } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect } from "node:net";
@@ -82,3 +82,29 @@ test("the additional network guards preserve loopback connections", async () => 
     await server.stop(true);
   }
 });
+
+test("both fetch entry points refuse S3 before delegating to Bun", async () => {
+  const url = "s3://outside.invalid/object";
+  // An already-aborted signal keeps a guard regression from making a real request.
+  const init = { signal: AbortSignal.abort() };
+  await expect(fetch(url, init)).rejects.toThrow("Test network blocked: outside.invalid");
+  await expect(Bun.fetch(url, init)).rejects.toThrow("Test network blocked: outside.invalid");
+  expect(await (await Bun.fetch("data:text/plain,local")).text()).toBe("local");
+});
+
+for (const [name, restore] of [
+  ["mock.restore", () => mock.restore()],
+  ["jest.restoreAllMocks", () => jest.restoreAllMocks()],
+] as const) {
+  test(`${name} can restore the native Bun.fetch`, () => {
+    const installed = Bun.fetch;
+    restore();
+    expect(Bun.fetch).not.toBe(installed);
+  });
+
+  test(`the test after ${name} gets guarded Bun.fetch and preconnect`, async () => {
+    const url = "https://outside.invalid/", error = "Test network blocked: outside.invalid";
+    await expect(Bun.fetch(url, { signal: AbortSignal.abort() })).rejects.toThrow(error);
+    expect(() => Bun.fetch.preconnect(url)).toThrow(error);
+  });
+}

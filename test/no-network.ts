@@ -1,4 +1,4 @@
-import { spyOn } from "bun:test";
+import { beforeEach, spyOn } from "bun:test";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -16,14 +16,18 @@ function checkProxy(proxy: Bun.FetchProxyOption | undefined): void {
 }
 
 const fetchImpl = globalThis.fetch;
-globalThis.fetch = Object.assign(async (input: Request | URL | string, init?: BunFetchRequestInit) => {
+const localFetchSchemes = new Set(["data:", "blob:", "file:"]);
+const guardedFetch = Object.assign(async (input: Request | URL | string, init?: BunFetchRequestInit) => {
   const proxy = init?.proxy;
   checkProxy(proxy);
   const transport = { proxy: proxy ?? false, unix: init?.unix, tls: init?.tls };
   let request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
   for (let redirects = 0; ; redirects++) {
     const url = new URL(request.url);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return fetchImpl(request, transport);
+    if (localFetchSchemes.has(url.protocol)) return fetchImpl(request, transport);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new Error(`Test network blocked: ${url.hostname || url.protocol}`);
+    }
     checkHost(url.hostname);
     if (request.redirect !== "follow") return fetchImpl(request, transport);
     const response = await fetchImpl(request.clone() as Request, { ...transport, redirect: "manual" });
@@ -55,10 +59,18 @@ globalThis.fetch = Object.assign(async (input: Request | URL | string, init?: Bu
   },
 });
 
-// Bun.fetch is non-writable and non-configurable. Bun's test spy can replace the native slot.
-Object.assign(spyOn(Bun, "fetch").mockImplementation(globalThis.fetch), {
-  preconnect: globalThis.fetch.preconnect,
-});
+globalThis.fetch = guardedFetch;
+
+// A global mock restore can remove the spy between tests. Reinstall only when it has been removed.
+let guardedBunFetch: typeof Bun.fetch | undefined;
+function installBunFetchGuard(): void {
+  if (Bun.fetch === guardedBunFetch) return;
+  guardedBunFetch = Object.assign(spyOn(Bun, "fetch").mockImplementation(guardedFetch), {
+    preconnect: guardedFetch.preconnect,
+  });
+}
+installBunFetchGuard();
+beforeEach(installBunFetchGuard);
 
 const bunConnect = Bun.connect;
 Bun.connect = (async (options: Bun.TCPSocketConnectOptions<unknown> | Bun.UnixSocketOptions<unknown>) => {
