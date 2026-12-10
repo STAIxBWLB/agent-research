@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.10.2] - 2026-12-10
+
+- Keep an unconfirmed `ares retention prune` preview from publishing archive shards on the executor (#287, #290). The preview now compacts released reservations in memory, so it writes nothing to the retention store except the lock file. Its fingerprint still equals the one `--confirm` computes, and a confirmed prune publishes the shards as before.
+- Use neutral host examples in the README and in the `scripts/live-exp.ts` usage message (#291, #292): `--host gpu-host`, and "the remote host" in prose.
+- Tests refuse outbound connections to anything but loopback, on `fetch`, `Bun.fetch`, `Bun.connect`, `WebSocket` and `node:http`/`node:https`, and the boundary check refuses TTY dependencies in `src/` and `bin/` (#285, #288, #289, #293). These change tests and repository scripts only.
+
 ## [0.10.1] - 2026-12-09
 
 - Pin `@staix/agent-hosts` to 0.7.0 (#280). The package adds Kiro to its host table. `ares setup` keeps its seven targets, and `setup all` behaves as before.

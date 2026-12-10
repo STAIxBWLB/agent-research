@@ -1,6 +1,6 @@
 {
   "name": "@staix/agent-research",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Research engine for the agent family: literature with verified references, study ledger and gates (ares)",
   "license": "MIT",
   "type": "module",
