@@ -97,11 +97,11 @@ test("AC4: CLI and MCP both expose the command; --list writes nothing; non-empty
 
 test("review regressions: ledger allowlist, label and prose, closed results, run names, bounds, target", async () => {
   const dir = await study();
-  await ops.executorSet(dir, { v: 1, kind: "ssh", host: "dgx02", workdir: "/srv/exec" }, ctx);
+  await ops.executorSet(dir, { v: 1, kind: "ssh", host: "synthetic-host", workdir: "/srv/exec" }, ctx);
   attempt(dir, "constructor", WIN, 1, 1, "succeeded", "/work");
   const out = join(tempDir(), "bundle"), manifest = await ops.studyExport(dir, { bundle: out }) as { counts: { byRun: Record<string, Record<string, number>> } };
   const all = readdirSync(out).map(f => readFileSync(join(out, f), "utf8")).join("\n");
-  for (const needle of ["dgx02", "/work", "confidential", "\"label\""]) expect(all).not.toContain(needle);
+  for (const needle of ["synthetic-host", "/work", "confidential", "\"label\""]) expect(all).not.toContain(needle);
   const ledger = readFileSync(join(out, "ledger.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l));
   expect(ledger.find(e => e.type === "executor.set").data).toEqual({ kind: "ssh" });
   expect((manifest.counts.byRun["constructor"] as unknown)).toEqual({ running: 0, succeeded: 1, failed: 0, cancelled: 0, unknown: 0 });

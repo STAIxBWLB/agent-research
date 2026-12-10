@@ -39,7 +39,7 @@ export function parseLiveOptions(args: string[]): LiveOptions {
     if (!value || value.startsWith("--")) throw new Error("live-exp: option value missing; use --host ALIAS [--image NAME@sha256:DIGEST]");
     if (option === "--host") host = value; else image = value;
   }
-  if (!host) throw new Error("live-exp: host missing; run bun scripts/live-exp.ts --host dgx-h100-2");
+  if (!host) throw new Error("live-exp: host missing; run bun scripts/live-exp.ts --host gpu-host");
   validateExecutor({ v: 1, kind: "ssh", host, workdir: "/tmp" });
   if (!/^[A-Za-z0-9][A-Za-z0-9._/:\-]*@sha256:[a-f0-9]{64}$/.test(image)) throw new Error("live-exp: digest-pinned image required; pass --image NAME@sha256:<64 lowercase hex digits>");
   return { host, image };
