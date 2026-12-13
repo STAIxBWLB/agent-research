@@ -10,6 +10,8 @@ Choose either a standalone install or Suite management.
 
 ### Standalone install
 
+Keep the directory printed by `bun pm bin -g` on `PATH` in new shells.
+
 <!-- facts:install -->
 Requires Bun 1.4.4 or newer. Install from npm:
 
@@ -30,16 +32,17 @@ bun bin/ares.js --help
 
 ### Install with asuite
 
-With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
+On macOS or Linux, install [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) and make sure Bun 1.4.4 or newer is on `PATH`. Check `bun --version` before previewing the installation.
 
 ```sh
+export PATH="$HOME/.local/bin:$PATH"
 asuite install ares --dry-run
 asuite install ares
 command -v ares
 ares --help
 ```
 
-Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update ares` for the Suite-managed copy. Preview MCP registration with `asuite sync --tools ares --hosts claude`. Review the preview before adding `--apply`. Use a single owner for the host entry.
+Keep `$HOME/.local/bin` on `PATH`. If Suite preserved an existing executable, check its owner. To switch, move your standalone file outside `PATH`, rerun `asuite install ares` and check `command -v ares` and `asuite list`. Use `asuite update ares` for the Suite-managed copy. Preview MCP registration with `asuite sync --tools ares --hosts claude`. Review the preview before adding `--apply`. Use a single owner for the host entry.
 
 ### Standalone host setup
 
