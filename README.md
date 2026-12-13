@@ -6,6 +6,10 @@ This checkout implements A1 literature studies, A2 container experiments and the
 
 ## Install
 
+Choose either a standalone install or Suite management.
+
+### Standalone install
+
 <!-- facts:install -->
 Requires Bun 1.4.4 or newer. Install from npm:
 
@@ -23,6 +27,21 @@ Or run from a checkout:
 bun install --frozen-lockfile
 bun bin/ares.js --help
 ```
+
+### Install with asuite
+
+With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
+
+```sh
+asuite install ares --dry-run
+asuite install ares
+command -v ares
+ares --help
+```
+
+Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update ares` for the Suite-managed copy. Preview MCP registration with `asuite sync --tools ares --hosts claude`. Review the preview before adding `--apply`. Use a single owner for the host entry.
+
+### Standalone host setup
 
 In the examples below, `ares` means the executable `bin/ares.js`; use `bun bin/ares.js` from the checkout when it is not on PATH. Register its MCP entry with an agent client using a write-free preview, then apply only the inspected plan:
 
