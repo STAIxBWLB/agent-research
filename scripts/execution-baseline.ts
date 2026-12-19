@@ -69,7 +69,7 @@ export function baselineDenominators(rows: { trial: Trial; status: Status }[]) {
 }
 function cpuSeconds(start: NodeJS.CpuUsage): number { const cpu = process.cpuUsage(start); return (cpu.user + cpu.system) / 1_000_000; }
 interface BaselineFailure { status: "failed"; cause: string }
-export function classifyChildFailure(child: { exitCode: number; signalCode?: NodeJS.Signals | number; exitedDueToTimeout?: boolean; exitedDueToMaxBuffer?: boolean }): BaselineFailure | undefined {
+export function classifyChildFailure(child: { exitCode: number | null; signalCode?: NodeJS.Signals | number; exitedDueToTimeout?: boolean; exitedDueToMaxBuffer?: boolean }): BaselineFailure | undefined {
   if (child.exitedDueToTimeout) return { status: "failed", cause: "wall-budget" };
   if (child.exitedDueToMaxBuffer) return { status: "failed", cause: "output-bound" };
   if (child.signalCode) {

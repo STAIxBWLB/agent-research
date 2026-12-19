@@ -29,6 +29,12 @@ function inspect(dir: string, runtime: boolean) {
           (property === "env" || property === "cwd" || property === "chdir"))
           errors.push(`${file}: use scoped environment or cwd helpers for MCP-reachable code`);
       }
+      // Bun 1.5 makes Bun.fetch read-only, so the test preload can guard only the global fetch (#300).
+      if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+        ts.isIdentifier(node.expression) && node.expression.text === "Bun" &&
+        (ts.isPropertyAccessExpression(node) ? node.name.text
+          : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined) === "fetch")
+        errors.push(`${file}: use the global fetch, not Bun.fetch`);
       if (ts.isCallExpression(node)) {
         let callee: ts.Expression = node.expression;
         while (ts.isParenthesizedExpression(callee) || ts.isNonNullExpression(callee) ||

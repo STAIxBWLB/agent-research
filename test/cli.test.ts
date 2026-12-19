@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { engines } from "../package.json";
 import { run } from "../src/cli.ts";
 import { readLedger } from "../src/study.ts";
 import { fakeHttp, searchRoutes, tempDir } from "./helpers.ts";
@@ -49,6 +50,14 @@ describe("AC8 CLI", () => {
   });
   test("lit screen needs exactly one decision flag", async () => {
     await expect(run(["lit", "screen", "/tmp/x", "id", "--include", "--exclude"], {}, io())).rejects.toThrow("exactly one");
+  });
+  test("the bootstrap rejects the previous Bun floor", () => {
+    const child = Bun.spawnSync([process.execPath, "-e",
+      'process.versions.bun = "1.4.4"; await import("./bin/ares.js")', "ares", "--version"],
+      { cwd: join(import.meta.dir, "..") });
+    expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain(`ares: Bun ${engines.bun} is required`);
+    expect(child.stdout.toString()).toBe("");
   });
   test("help and version", async () => {
     expect((await run(["--help"], {}, io())).text).toContain("lit verify");
