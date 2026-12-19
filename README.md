@@ -1066,7 +1066,7 @@ N-1 for the 0.10 line is 0.9.2, the latest published patch of the 0.9 line. The 
 
 ## Development
 
-Pull requests run Ubuntu checks by default. The `ci:macos` label adds macOS, and pushes to `main` run both. CI uses Bun 1.4.4.
+Pull requests run Ubuntu checks by default. The `ci:macos` label adds macOS, and pushes to `main` run both. CI uses Bun 1.5.0.
 
 ```sh
 bun install --frozen-lockfile
