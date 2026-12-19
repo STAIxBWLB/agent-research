@@ -1,4 +1,3 @@
-import { beforeEach, spyOn } from "bun:test";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -60,17 +59,8 @@ const guardedFetch = Object.assign(async (input: Request | URL | string, init?: 
 });
 
 globalThis.fetch = guardedFetch;
-
-// A global mock restore can remove the spy between tests. Reinstall only when it has been removed.
-let guardedBunFetch: typeof Bun.fetch | undefined;
-function installBunFetchGuard(): void {
-  if (Bun.fetch === guardedBunFetch) return;
-  guardedBunFetch = Object.assign(spyOn(Bun, "fetch").mockImplementation(guardedFetch), {
-    preconnect: guardedFetch.preconnect,
-  });
-}
-installBunFetchGuard();
-beforeEach(installBunFetchGuard);
+// Bun 1.5 makes Bun.fetch read-only and non-configurable, so no preload can replace it (#300).
+// scripts/check-boundary.ts refuses Bun.fetch in src/ and bin/ instead, so runtime code reaches only this fetch.
 
 const bunConnect = Bun.connect;
 Bun.connect = (async (options: Bun.TCPSocketConnectOptions<unknown> | Bun.UnixSocketOptions<unknown>) => {
