@@ -13,7 +13,7 @@ Choose either a standalone install or Suite management.
 Keep the directory printed by `bun pm bin -g` on `PATH` in new shells.
 
 <!-- facts:install -->
-Requires Bun 1.4.4 or newer. Install from npm:
+Requires Bun 1.5.0 or newer. Install from npm:
 
 ```sh
 bun add -g @staix/agent-research
@@ -32,7 +32,7 @@ bun bin/ares.js --help
 
 ### Install with asuite
 
-On macOS or Linux, install [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) and make sure Bun 1.4.4 or newer is on `PATH`. Check `bun --version` before previewing the installation.
+On macOS or Linux, install [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) and make sure Bun 1.5.0 or newer is on `PATH`. Check `bun --version` before previewing the installation.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
