@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Install Bun 1.5.0 or newer before upgrading `ares`. The CLI now rejects older versions at startup (#298).
+- Bun 1.5 makes `Bun.fetch` read-only, so the test preload can no longer intercept it. The boundary check rejects direct `Bun.fetch` and `Bun["fetch"]` access in `src/` and `bin/`. The preload still guards global `fetch` at runtime (#300).
+
 ## [0.10.2] - 2026-12-10
 
 - Keep an unconfirmed `ares retention prune` preview from publishing archive shards on the executor (#287, #290). The preview now compacts released reservations in memory, so it writes nothing to the retention store except the lock file. Its fingerprint still equals the one `--confirm` computes, and a confirmed prune publishes the shards as before.
