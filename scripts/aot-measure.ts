@@ -1,8 +1,9 @@
 // Measure the #299 build, or check the release build against the JIT entry (T4).
 //
 // The stage is built with --asset for every file read from disk next to the module (src/exp producer sources,
-// src/ui panel assets, package.json): without the assets those reads resolve under /$bunfs/root and fail, and
-// the setup root resolves there too, so setup previews and applies differ by design (see docs/receipts/299-bun-compile.md).
+// src/ui panel assets, package.json): without the assets those reads resolve under /$bunfs/root and fail. The
+// setup root also resolves under /$bunfs/root in a compiled build, so the entry it writes is not usable on disk
+// (see docs/receipts/299-bun-compile.md).
 //
 // The compiled stage is built under a temporary directory outside the package, moved away from its build tree, and
 // removed at the end unless --keep-stage is given. Nothing here is committed, published or reachable from `files`.
@@ -20,26 +21,33 @@ import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readdirSyn
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const argv = process.argv.slice(2);
-const CHECK = argv.includes("--check");
-if (CHECK && argv.length !== 1) throw new Error("--check runs alone, without measurement options");
-const KNOWN = new Set(["--runs", "--warmup", "--out", "--keep-stage", "--check"]);
-for (const arg of argv) if (arg.startsWith("--") && !KNOWN.has(arg)) throw new Error(`unknown option ${arg}`);
-for (const name of KNOWN) if (argv.filter(arg => arg === name).length > 1) throw new Error(`${name} is given more than once`);
-const flag = (name: string, fallback: string) => {
-  const at = argv.indexOf(name);
-  if (at < 0) return fallback;
-  const value = argv[at + 1];
-  if (value === undefined || value.startsWith("--") || value.trim() === "") throw new Error(`${name} needs a non-empty value`);
-  return value;
-};
+const VALUE_FLAGS = new Set(["--runs", "--warmup", "--out"]);
+const BOOL_FLAGS = new Set(["--keep-stage", "--check"]);
+const parsed = new Map<string, string>();
+for (let at = 0; at < process.argv.length - 2; at++) {
+  const token = process.argv[at + 2]!;
+  if (BOOL_FLAGS.has(token)) {
+    if (parsed.has(token)) throw new Error(`${token} is given more than once`);
+    parsed.set(token, "");
+  } else if (VALUE_FLAGS.has(token)) {
+    const value = process.argv[at + 3];
+    if (parsed.has(token)) throw new Error(`${token} is given more than once`);
+    if (value === undefined || value.startsWith("-") || value.trim() === "") throw new Error(`${token} needs a non-empty value`);
+    parsed.set(token, value);
+    at++;
+  } else throw new Error(`unknown option ${token}`);
+}
+const CHECK = parsed.has("--check");
+if (CHECK && [...parsed.keys()].some(key => key !== "--check" && key !== "--keep-stage")) {
+  throw new Error("--check runs alone, without measurement options");
+}
 const integer = (text: string) => /^\d+$/.test(text) ? Number(text) : Number.NaN;
-const RUNS = integer(flag("--runs", "15")), WARMUP = integer(flag("--warmup", "2"));
+const RUNS = integer(parsed.get("--runs") ?? "15"), WARMUP = integer(parsed.get("--warmup") ?? "2");
 if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
   throw new Error("--runs takes a positive integer and --warmup a non-negative integer");
 }
-const OUT = argv.includes("--out") ? resolve(flag("--out", "")) : undefined;
-const KEEP = argv.includes("--keep-stage");
+const OUT = parsed.has("--out") ? resolve(parsed.get("--out")!) : undefined;
+const KEEP = parsed.has("--keep-stage");
 const ROOT = resolve(import.meta.dir, "..");
 const BUN = process.execPath;
 const SYSTEM_PATH = "/usr/bin:/bin";
@@ -93,7 +101,8 @@ rmSync(buildDir, { recursive: true, force: true });
 const exeBytes = statSync(exe).size;
 
 function command(variant: Variant): string[] {
-  return variant === "aot" ? [exe] : [BUN, "--no-env-file", join(ROOT, "bin", "ares.js")];
+  // --smol matches the bin/ares.js shebang, so the JIT baseline carries the same GC and memory behavior.
+  return variant === "aot" ? [exe] : [BUN, "--smol", "--no-env-file", join(ROOT, "bin", "ares.js")];
 }
 
 interface Fixture { root: string; repo: string; bin: string; env: Record<string, string>; base: string; head: string }
@@ -118,22 +127,38 @@ function fixture(variant: Variant): Fixture {
 }
 
 // Masking covers paths and times only: the fixture root, the stage, both entry paths, temp names, timestamps, durations.
+// The compiled build's root is /$bunfs/root; normalizing it makes setup output comparable between variants.
+// Setup receipt names hash the absolute config path (src/setup.ts:198,290), which differs per fixture home, so
+// receipt names in the setup receipt dirs are normalized by kind and verified against the config path.
 function mask(text: string, fx: Fixture): string {
   const masked = text
     .split(fx.root).join("<FX>")
     .split(stage).join("<STAGE>")
     .split(ROOT).join("<ROOT>")
     .split(BUN).join("<BUN>")
+    .split("/$bunfs/root").join("<ROOT>")
+    // Study ids are random per fixture creation, and hashes derived from them (cursors, source digests)
+    // differ for that reason alone; mask the UUID and, only in text that embeds one, its derived 64-hex
+    // digests, so those comparisons test build behavior, not fixture luck.
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, "<STUDYID>")
     .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, "<TIME>")
     .replace(/ares-[a-z-]+-[A-Za-z0-9]{6}/g, "<TMPNAME>")
-    .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>");
-  // Match only the receipt for this fixture's absolute config path. A stray receipt must still differ.
-  if (!CHECK || !masked.includes("<FX>/hub/setup/")) return masked;
-  return masked.replace(/<FX>\/hub\/setup\/(console|codex)-([a-f0-9]{16})\.json/g, (path, host, hash) => {
-    const config = host === "console" ? "hub/console/plugins/ares.json" : "home/.codex/config.toml";
-    const expected = createHash("sha256").update(join(fx.root, config)).digest("hex").slice(0, 16);
-    return hash === expected ? `<FX>/hub/setup/${host}-<PATHHASH>.json` : path;
-  });
+    .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>")
+    // Receipt `intent` is a digest over [host, file, name, entry]; the entry path differs by build
+    // (package root vs /$bunfs/root), so the digest differs for that reason alone. Normalize it here;
+    // the receipt's before/after contents are still compared in full.
+    .replace(/"intent":\s*"[a-f0-9]{64}"/g, '"intent":"<INTENT>"');
+  const verifyReceipt = (kind: string, hash: string, hex: number, digest: () => string): string => {
+    const config = kind === "console" ? "hub/console/plugins/ares.json" : "home/.codex/config.toml";
+    const expected = createHash("sha256").update(digest()).digest("hex").slice(0, hex);
+    return hash === expected ? `${kind}-<PATHHASH>.json` : `${kind}-${hash}.json`;
+  };
+  const verified = masked
+    .replace(/<FX>\/hub\/research\/setup\/entry-([a-f0-9]{64})\.json/g, (_, hash) =>
+      `<FX>/hub/research/setup/${verifyReceipt("entry", hash, 64, () => JSON.stringify([join(fx.root, "home/.codex/config.toml"), "ares"]))}`)
+    .replace(/<FX>\/hub\/research\/setup\/console-([a-f0-9]{16})\.json/g, (_, hash) =>
+      `<FX>/hub/research/setup/${verifyReceipt("console", hash, 16, () => join(fx.root, "hub/console/plugins/ares.json"))}`);
+  return verified.includes("<STUDYID>") ? verified.replace(/\b[a-f0-9]{64}\b/g, "<HASH>") : verified;
 }
 
 // Files written: every regular file and symlink under the fixture root, keyed by masked path, valued by masked hash.
@@ -147,10 +172,22 @@ function snapshot(fx: Fixture): Map<string, string> {
       const info = lstatSync(path);
       if (info.isDirectory()) walk(path);
       else if (info.isSymbolicLink()) files.set(mask(path, fx), "link:" + mask(readlinkSync(path), fx));
-      else {
-        const body = info.size > 4 * 1024 * 1024 ? `size:${info.size}` : mask(readFileSync(path, "utf8"), fx);
-        files.set(mask(path, fx), createHash("sha256").update(body).digest("hex").slice(0, 16));
+      else if (info.isFile()) {
+        if (info.size > 4 * 1024 * 1024) throw new Error(`fixture file over the 4 MiB snapshot bound: ${path}`);
+        // Setup receipts store the written config as a base64 "after.bytes" and the whole receipt file
+        // itself is base64(JSON). Decode and mask one level (receipt) then two (before/after images) so
+        // the entry-path difference (ROOT vs /$bunfs/root) is normalized before hashing, like stdout.
+        // Decode order: mask the raw text, decode each quoted base64 run, mask the decoded text, and
+        // re-encode; nested images keep their own base64, so decoding once more normalizes them too.
+        const decodeMask = (text: string): string => text.replace(/"([A-Za-z0-9+/]{16,}={0,2})"/g, (whole, encoded) => {
+          const decoded = Buffer.from(encoded, "base64").toString("utf8");
+          return Buffer.from(decoded, "utf8").toString("base64") === encoded
+            ? `"${Buffer.from(mask(decoded, fx), "utf8").toString("base64")}"` : whole;
+        });
+        const maskedBody = decodeMask(decodeMask(mask(readFileSync(path, "utf8"), fx)));
+        files.set(mask(path, fx), createHash("sha256").update(maskedBody).digest("hex").slice(0, 16));
       }
+      // Special files (FIFOs, devices) are never read: opening one could hang the check.
     }
   };
   walk(fx.root);
@@ -278,15 +315,43 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   const callMs = now() - callStart;
   const results: Record<string, string> = { ares_status: mask(JSON.stringify(rules), fx) };
   if (families) {
-    const calls: [string, object][] = [
-      ["ares_manifest", {}],
-      ["ares_status", { study }],
-      ["ares_gate", { study, action: "list" }],
-      ["ares_playbook", {}],
-      ["ares_console_list", {}],
+    // One read-only call per family in src/mcp-tools.ts, so a family whose handler diverges in the
+    // compiled build is caught, not only the five families a first draft sampled. Calls on the
+    // `refuses` list are mode-gated on a survey fixture (plan, attempts, ideas, investigation,
+    // retention, lessons need experiment state); their refusal is validated and compared like a
+    // success, so a variant that answers instead of refusing fails here.
+    const calls: [string, object, boolean][] = [
+      ["ares_manifest", {}, false],
+      ["ares_status", { study }, false],
+      ["ares_gate", { study, action: "list" }, false],
+      ["ares_playbook", {}, false],
+      ["ares_console_list", {}, false],
+      ["ares_lit_list", { study }, false],
+      ["ares_plan_show", { study }, true],
+      ["ares_attempt_list", { study }, true],
+      ["ares_autonomy_show", { study }, false],
+      ["ares_watch_show", { study }, false],
+      ["ares_study_stream", { study }, false],
+      ["ares_idea_report", { study }, true],
+      ["ares_investigate_show", { study }, true],
+      ["ares_rubric_show", { study }, false],
+      ["ares_evidence_list", { study }, false],
+      ["ares_dataset_list", { study }, false],
+      ["ares_paper_plan_show", { study }, false],
+      ["ares_retention_inspect", { study }, true],
+      ["ares_lesson_list", { study }, true],
+      ["ares_skill_list", { study }, false],
+      ["ares_lineage_show", { study }, false],
     ];
     let id = 10;
-    for (const [name, args] of calls) results[name] = mask(JSON.stringify(await request(id++, "tools/call", { name, arguments: args })), fx);
+    for (const [name, args, refuses] of calls) {
+      const answer = await request(id++, "tools/call", { name, arguments: args });
+      const message = answer as { error?: unknown; result?: { isError?: boolean } };
+      if (refuses) {
+        if (message.error === undefined && message.result?.isError !== true) throw new Error(`ares mcp (${variant}) answered ${name}, expected a refusal`);
+      } else ok(answer, name);
+      results[name] = mask(JSON.stringify(answer), fx);
+    }
   }
   const hwm = CHECK ? undefined : highWaterMb(proc.pid);
   proc.stdin.end();
@@ -294,10 +359,10 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   const status = await Promise.race([proc.exited, new Promise<never>((_, reject) => {
     exitTimer = setTimeout(() => reject(new Error(`ares mcp (${variant}) did not exit within 10 s of stdin closing`)), 10_000);
   })]).finally(() => clearTimeout(exitTimer));
-  if (CHECK) {
-    await pump;
-    if (buffer) throw new Error(`ares mcp (${variant}) left an incomplete stdout line`);
-  } else await pump.catch(() => undefined);
+  // Both modes await the pump and reject an unterminated final buffer, so trailing stdout
+  // without a newline cannot slip past the timed comparison.
+  await pump;
+  if (buffer) throw new Error(`ares mcp (${variant}) left an incomplete stdout line`);
   if (status !== 0) throw new Error(`ares mcp (${variant}) exited ${status}`);
   return { status, written: changes(before, snapshot(fx)), transcript: transcript.join("\n"), stderr: mask(await stderrText, fx), startMs, idleRssMb, callMs, peakRssMb: CHECK ? 0 : peak(hwm, proc.resourceUsage()?.maxRSS, variant),
     tools: JSON.stringify(listed.result.tools), results };
@@ -316,8 +381,7 @@ const f1 = (value: number) => value.toFixed(1);
 const fixtures = { jit: fixture("jit"), aot: fixture("aot") } as const;
 
 // Equivalence-only calls, once per variant on its own fixture, in order. Each is run with cwd the fixture
-// root so the study path is <FX>/study in both variants. Setup calls are expected to differ: the AOT root is
-// /$bunfs/root, which has no on-disk package, so setup refuses there (see T2 in the receipt).
+// root so the study path is <FX>/study in both variants.
 const equivalenceCalls: string[][] = [
   ["--version"], ["--help"], ["manifest", "--json"], ["playbook"], ["status", "study", "--json"],
   ["setup", "codex", "--json"], ["setup", "codex", "--apply", "--json"], ["setup", "console", "--json"],
@@ -349,26 +413,14 @@ for (const args of equivalenceCalls) {
   equivalence.push({ call: args.join(" "), same: parts.length === 0, ...(parts.length ? { detail: parts.join("; ") } : {}), jit, aot });
 }
 function checkCli(): boolean {
+  // mask() normalizes the compiled build's /$bunfs/root root and the path-hashed setup receipt names,
+  // so every call including setup must be fully identical (stdout, stderr, written files). A setup
+  // call that writes an incorrect plugin digest or corrupts a config differs in the masked hash and
+  // fails here; there is no whitelist.
   let failed = false;
-  for (const { call, same, detail, jit, aot } of equivalence) {
-    // Setup calls differ by design in a compiled build: OWN_ROOT is /$bunfs/root (an asset-embedded
-    // package.json satisfies install()'s guard, so the calls still succeed), so the report names the
-    // virtual root and the MCP entry points at /$bunfs/root/bin/ares.js. That entry does not exist on
-    // disk, so the recorded config is not usable from the compiled executable alone. Accept only when
-    // both variants exit 0, both write the same set of masked file paths, and the AOT report names
-    // /$bunfs/root; anything else (crash, refusal, extra write) fails the check.
-    if (call.startsWith("setup ")) {
-      // Receipt names hash the absolute config path, which differs per fixture home, so compare the
-      // written paths by their directory and file stem instead of the full masked name.
-      const stem = (item: string) => item.split("=")[0]!.replace(/[-_][a-f0-9]{16,64}(\.json)?$/, ".json");
-      const samePaths = JSON.stringify(jit.written.map(stem).sort()) === JSON.stringify(aot.written.map(stem).sort());
-      const expected = jit.status === 0 && aot.status === 0 && samePaths && aot.stdout.includes("/$bunfs/root");
-      console.log(`ares ${call}: ${expected ? "expected difference (AOT root /$bunfs/root)" : "unexpected result"} (${detail ?? "same"})`);
-      if (!expected) failed = true;
-    } else {
-      if (!same) failed = true;
-      console.log(`ares ${call}: ${detail ?? "same"}`);
-    }
+  for (const { call, same, detail } of equivalence) {
+    if (!same) failed = true;
+    console.log(`ares ${call}: ${detail ?? "same"}`);
   }
   return !failed;
 }
@@ -437,7 +489,7 @@ const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { ve
 const lines: string[] = [];
 lines.push(`### ${platform()} ${arch()}`, "",
   `- commit \`${commit}\` (agent-research ${pkg.version}), Bun ${bunVersion} for both variants, ${cpus().length} CPUs, kernel ${release()}`,
-  `- JIT: \`bun --no-env-file bin/ares.js\` (the shebang's command); AOT: \`bun compile bin/ares.js\`, moved out of its build tree`,
+  `- JIT: \`bun --smol --no-env-file bin/ares.js\` (the shebang's command, plus --no-env-file); AOT: \`bun compile bin/ares.js\`, moved out of its build tree`,
   `- executable ${(exeBytes / 1e6).toFixed(1)} MB, built in ${(buildMs / 1000).toFixed(1)} s`,
   `- ${RUNS} timed runs per op and variant after ${WARMUP} warm-ups, variants interleaved, cwd the fixture repository`, "",
   "| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |",
