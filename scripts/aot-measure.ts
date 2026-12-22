@@ -387,7 +387,7 @@ if (CHECK) {
 
 // Timed CLI ops, interleaved, after warm-up, each variant on its own fixture with the same state.
 const OPS: Record<string, string[]> = {
-  "--version": ["--version"], "--help": ["--help"], "rules src/a.ts": ["rules", "src/a.ts"], "status study": ["status", "study"],
+  "--version": ["--version"], "--help": ["--help"], "status study": ["status", "study"],
 };
 const samples: Record<string, Record<Variant, Sample[]>> = {};
 const timedMismatch: string[] = [];
