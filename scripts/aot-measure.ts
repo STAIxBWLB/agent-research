@@ -54,6 +54,9 @@ if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || 
 const OUT = parsed.has("--out") ? resolve(parsed.get("--out")!) : undefined;
 const KEEP = parsed.has("--keep-stage");
 const ROOT = resolve(import.meta.dir, "..");
+// The compiled executable name is reserved: writing the report over it would destroy
+// evidence before the end-of-run sentinel could fire.
+if (OUT === join(ROOT, "ares")) throw new Error("--out must not be the reserved executable name in the package root (ares)");
 const BUN = process.execPath;
 const SYSTEM_PATH = "/usr/bin:/bin";
 const FIXED_DATE = "2026-01-01T00:00:00Z";
@@ -74,7 +77,8 @@ process.on("exit", () => {
 
 function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>) {
   const result = spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe", maxBuffer: 32 * 1024 * 1024 });
-  if (result.exitCode === null) throw new Error(`${command.join(" ")} exceeded the 32 MiB output bound`);
+  if (result.exitedDueToMaxBuffer) throw new Error(`${command.join(" ")} exceeded the 32 MiB output bound`);
+  if (result.exitCode === null) throw new Error(`${command.join(" ")} was killed by signal ${result.signalCode}`);
   return { status: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
 function must(command: string[], cwd: string, env?: Record<string, string>): string {
@@ -309,7 +313,8 @@ if (!CHECK) writeFileSync(probe, `
 const { cmd, cwd, env } = JSON.parse(await Bun.stdin.text());
 const start = performance.now();
 const result = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe", maxBuffer: 8 * 1024 * 1024 });
-if (result.exitCode === null) throw new Error("CLI call exceeded the 8 MiB output bound");
+if (result.exitedDueToMaxBuffer) throw new Error("CLI call exceeded the 8 MiB output bound");
+if (result.exitCode === null) throw new Error(\`CLI call killed by signal \${result.signalCode}\`);
 const wallMs = performance.now() - start;
 const usage = result.resourceUsage;
 process.stdout.write(JSON.stringify({ wallMs, cpuMs: Number(usage.cpuTime.user + usage.cpuTime.system) / 1000,
@@ -322,7 +327,8 @@ function runCli(fx: Fixture, variant: Variant, args: string[], watch = false): {
   // Sized for the base64 expansion of the probe's 8 MiB inner bound, plus the report envelope.
   const result = spawnSync([BUN, "--no-env-file", probe], { cwd: stage, env: process.env, stdout: "pipe", stderr: "pipe", maxBuffer: 12 * 1024 * 1024,
     stdin: Buffer.from(JSON.stringify({ cmd: [...command(variant), ...args], cwd: fx.root, env: fx.env })) });
-  if (result.exitCode === null) throw new Error(`timed probe exceeded the 12 MiB output bound for ares ${args.join(" ")} (${variant})`);
+  if (result.exitedDueToMaxBuffer) throw new Error(`timed probe exceeded the 12 MiB output bound for ares ${args.join(" ")} (${variant})`);
+  if (result.exitCode === null) throw new Error(`timed probe killed by signal ${result.signalCode} for ares ${args.join(" ")} (${variant})`);
   if (result.exitCode !== 0) throw new Error(`probe failed: ${result.stderr.toString()}`);
   const report = JSON.parse(result.stdout.toString()) as Sample & { status: number | null; stdout: string; stderr: string };
   const text = (value: string) => mask(Buffer.from(value, "base64").toString("utf8"), fx, variant);
@@ -521,11 +527,13 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
     // single write-annotated read-only action ares_gate list. A new read-only tool that nobody
     // exercises here fails the check instead of silently escaping equivalence.
     const registered = ARES_TOOLS.filter(tool => tool.annotations.readOnlyHint === true).map(tool => tool.name).sort();
-    const covered = calls.map(([name]) => name).filter(name => name !== "ares_gate").sort();
-    const missing = registered.filter(name => !covered.includes(name));
-    const extra = covered.filter(name => !registered.includes(name));
-    if (missing.length || extra.length || new Set(covered).size !== covered.length) {
-      throw new Error(`family session does not cover every read-only tool (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"}; duplicates: ${covered.length - new Set(covered).size})`);
+    const expected = [...registered, "ares_gate"].sort();
+    const covered = calls.map(([name]) => name).sort();
+    const missing = expected.filter(name => !covered.includes(name));
+    const extra = covered.filter(name => !expected.includes(name));
+    const gateRows = calls.filter(([name, args]) => name === "ares_gate" && (args as { action?: unknown }).action === "list");
+    if (missing.length || extra.length || new Set(covered).size !== covered.length || gateRows.length !== 1) {
+      throw new Error(`family session does not cover every read-only tool exactly once (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"}; duplicates: ${covered.length - new Set(covered).size}; ares_gate list rows: ${gateRows.length})`);
     }
     let id = 10;
     for (const [name, args, refusal] of calls) {
@@ -716,6 +724,7 @@ for (const name of Object.keys(mcpEquivalence.jit.results)) {
 lines.push(`- timed calls: ${timedMismatch.length === 0 ? "every timed call matched its variant's first run and the other variant" : timedMismatch.join("; ")}`);
 console.log(lines.join("\n"));
 
+if (existsSync(join(ROOT, "ares"))) throw new Error("a compiled executable appeared in the package root");
 if (OUT) {
   writeFileSync(OUT, JSON.stringify({ platform: platform(), arch: arch(), cpus: cpus().length, kernel: release(), commit,
     version: pkg.version, bun: bunVersion, exeBytes, buildMs, runs: RUNS, warmup: WARMUP,
@@ -723,5 +732,4 @@ if (OUT) {
     build: (build.stdout + build.stderr).split(ROOT).join("<ROOT>").split(stage).join("<STAGE>"),
     samples, mcp, equivalence, mcpEquivalence, familySame, timedMismatch, gate }, null, 2));
 }
-if (existsSync(join(ROOT, "ares"))) throw new Error("a compiled executable appeared in the package root");
 
