@@ -3,7 +3,7 @@
 Measurement only. No `src/`, `bin/`, or `package.json` changes are made by this
 task; the only new files are `scripts/aot-measure.ts` (the measurement) and
 this receipt. Both platforms were measured at commit
-`a854b8dcabef1b65695371a788116e9094fe7c02` (branch
+`801036297eb61c8a4b08ef6e36ff16089f18182c` (branch
 `test/299-bun-compile-measure` on `b6274ce`, origin/main after the Bun 1.5.0
 pin), with the corrected measurement script. `bun run scripts/aot-measure.ts --check`
 exits 0 at that head: T1 plus the full equivalence pass, no timing.
@@ -52,7 +52,7 @@ AOT build and are not fixed in this task.
 
 `bun compile bin/ares.js --asset src/ui --asset src/exp --asset package.json`
 builds on both platforms (macOS arm64: 69.2 MB in 0.5 s; Linux x64: 85.9 MB in
-0.9 s). Without the `--asset` flags, disk reads at `import.meta.url`-relative
+0.8 s). Without the `--asset` flags, disk reads at `import.meta.url`-relative
 paths fail in the compiled build; with them, the files are embedded. Outcomes
 per source-assumption item from #299:
 
@@ -70,39 +70,39 @@ variant after 2 warm-ups, variants interleaved, cwd the fixture repository.
 Peak RSS is the maximum over the samples for CLI ops and the p50/p95 of the
 per-session high-water mark for MCP.
 
-### macOS arm64 (18 CPUs, kernel 27.2.0, Bun 1.5.0, commit `a854b8d`)
+### macOS arm64 (18 CPUs, kernel 27.2.0, Bun 1.5.0, commit `8010362`)
 
 | op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 65.8 / 82.3 | 13.3 / 25.8 | 82.8 | 10.7 | 48.3 | 22.1 | -80% | met |
-| `--help` | 58.6 / 70.6 | 12.7 / 14.4 | 79.6 | 10.4 | 53.0 | 23.9 | -78% | not gated |
-| `status study` | 71.3 / 106.6 | 14.3 / 22.0 | 79.7 | 11.6 | 49.8 | 24.5 | -80% | met |
+| `--version` | 61.4 / 66.9 | 12.7 / 14.3 | 78.5 | 10.2 | 49.3 | 22.1 | -79% | met |
+| `--help` | 62.3 / 70.5 | 13.6 / 14.5 | 81.5 | 11.1 | 54.2 | 23.9 | -78% | not gated |
+| `status study` | 63.4 / 84.9 | 13.2 / 15.7 | 83.0 | 10.6 | 50.7 | 24.5 | -79% | met |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 76.5 / 99.7 | 15.0 / 17.8 |
-| idle RSS MiB (300 ms after `tools/list`) | 51.4 / 54.8 | 24.7 / 24.7 |
-| one call (`ares_status study`) ms | 2.2 / 3.2 | 1.1 / 2.3 |
-| peak RSS MiB over the session | 52.0 / 55.7 | 26.3 / 26.3 |
+| start to `tools/list` ms | 61.6 / 67.5 | 12.6 / 16.7 |
+| idle RSS MiB (300 ms after `tools/list`) | 55.3 / 56.4 | 24.7 / 24.7 |
+| one call (`ares_status study`) ms | 1.9 / 2.4 | 0.7 / 0.9 |
+| peak RSS MiB over the session | 56.0 / 57.2 | 26.3 / 26.3 |
 
-MCP start to `tools/list` p50 change -80%: met.
+MCP start to `tools/list` p50 change -79%: met.
 
-### Linux x64 (dgx01, 224 CPUs, kernel 6.8.0-147-generic, Bun 1.5.0, commit `a854b8d`)
+### Linux x64 (dgx01, 224 CPUs, kernel 6.8.0-147-generic, Bun 1.5.0, commit `8010362`)
 
 | op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 50.4 / 52.8 | 6.9 / 8.0 | 64.9 | 6.7 | 29.8 | 26.3 | -86% | met |
-| `--help` | 53.9 / 55.7 | 8.4 / 10.0 | 73.0 | 8.0 | 31.5 | 29.8 | -84% | not gated |
-| `status study` | 54.3 / 56.4 | 7.5 / 8.3 | 69.4 | 7.3 | 33.3 | 28.0 | -86% | met |
+| `--version` | 51.1 / 52.7 | 8.6 / 9.1 | 67.5 | 8.3 | 29.8 | 26.3 | -83% | met |
+| `--help` | 54.7 / 57.7 | 9.6 / 10.3 | 75.3 | 9.3 | 33.3 | 29.8 | -82% | not gated |
+| `status study` | 54.5 / 58.7 | 8.3 / 9.5 | 70.0 | 8.1 | 31.5 | 28.0 | -85% | met |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 55.9 / 59.5 | 9.1 / 10.6 |
-| idle RSS MiB (300 ms after `tools/list`) | 41.7 / 42.1 | 30.9 / 31.1 |
-| one call (`ares_status study`) ms | 2.5 / 2.8 | 0.9 / 1.6 |
-| peak RSS MiB over the session | 42.2 / 42.7 | 32.0 / 32.2 |
+| start to `tools/list` ms | 56.7 / 58.8 | 10.0 / 11.3 |
+| idle RSS MiB (300 ms after `tools/list`) | 41.9 / 42.3 | 30.9 / 31.1 |
+| one call (`ares_status study`) ms | 3.1 / 3.6 | 1.1 / 1.4 |
+| peak RSS MiB over the session | 42.4 / 42.9 | 32.0 / 32.1 |
 
-MCP start to `tools/list` p50 change -84%: met.
+MCP start to `tools/list` p50 change -82%: met.
 
 Note: the remote mirror has no `node_modules`; the Linux run first executes
 `bun install --frozen-lockfile`, otherwise `bun compile` fails with
@@ -118,30 +118,38 @@ after masking. The MCP family session makes one call per registered read-only to
 `ares_gate` with `action: "list"`, a read-only action on a write-annotated
 tool). A completeness guard fails the check if the call list does not cover
 exactly the registered read-only tools, so a new read-only tool cannot
-silently escape equivalence. Each result is validated (success, or the
-structured refusal the survey fixture produces for mode-gated tools) and
-compared; the whole masked transcript, exit status, files written, and tool
-list match.
+silently escape equivalence. Each result is validated: successes must carry a
+result, and refusals must be the structured refusal the survey fixture
+produces for that tool, including its expected reason (mode gate, missing
+stored object, or the fixture PATH's missing `amem`), so a refusal for an
+unrelated reason fails even when both variants refuse identically. Masking
+runs after the timing spans, so fixture hashing never enters the MCP start or
+call figures. The whole masked transcript, exit status, files written, and
+tool list match.
 
 The four `setup` calls differ before normalization only by the compiled
 build's `import.meta.dir` being `/$bunfs/root`: `root`, MCP entry args, and
 the plugin `module` use `/$bunfs/root` instead of the package root, and the
 setup receipts embed that entry, its `intent` digest, and path-derived receipt
-names. The measurement normalizes `/$bunfs/root` to the package root, masks
-the `intent` digest, and verifies receipt names against the fixture's config
-path before comparing, so the calls compare identical in full. This
+names. The measurement normalizes `/$bunfs/root` to the package root, normalizes
+the `intent` digest only after verifying it against the entry this fixture's
+variant actually wrote (package root for JIT, `/$bunfs/root` for AOT), and
+verifies receipt names against the fixture's config path before comparing,
+so the calls compare identical in full. This
 normalization is the only build-dependent difference; the entry an AOT
 `setup --apply` writes is not usable on disk, which T4 must resolve by code
 change or JIT fallback.
 
 Study-derived digests are likewise masked only after verification, never
-wholesale: the `study_stream` nextCursor is normalized only when its digest
-equals the fixture ledger's sha256; the provenance `sourceSha256`, proof
-hashes, and cursor payloads are normalized only when they equal a
-recomputation from the fixture study's captured files (`study.json` and
-`ledger.jsonl` on a fresh survey fixture), done the same way
-`src/provenance.ts` captures them. A digest that does not verify is left
-untouched and fails the comparison.
+wholesale: the `study_stream` nextCursor keeps its event count and is
+normalized only in its digest, which must equal the fixture ledger's sha256;
+the provenance `sourceSha256`, proof hashes, and cursor payloads are
+normalized only when they equal a recomputation from the fixture study's
+captured files (`study.json` and `ledger.jsonl` on a fresh survey fixture),
+done the same way `src/provenance.ts` captures them, and a provenance cursor
+is normalized only after its sha256 checksum verifies against its decoded
+payload. A digest that does not verify is left untouched and fails the
+comparison.
 
 `--check` exits 0 only when every call matches after masking and exits 1 on
 anything else, so release jobs (T4) catch a new build-dependent difference.
