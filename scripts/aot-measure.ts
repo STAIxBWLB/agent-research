@@ -141,7 +141,7 @@ function fixture(variant: Variant): Fixture {
 // (sha256 of the fixture ledger bytes) and the provenance source hash (sha256 of the canonical
 // capture over the fixture's study files, which embed the random per-fixture study id). Those are
 // masked only where a verified recomputation matches the fixture, never wholesale.
-function mask(text: string, fx: Fixture): string {
+function mask(text: string, fx: Fixture, variant: Variant): string {
   const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   const entryIntent = (root: string): string =>
     digest(["codex", join(fx.root, "home/.codex/config.toml"), "ares",
@@ -192,8 +192,11 @@ function mask(text: string, fx: Fixture): string {
     .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, "<TIME>")
     .replace(/ares-[a-z-]+-[A-Za-z0-9]{6}/g, "<TMPNAME>")
     .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>")
+    // Only the digest for this fixture's own variant entry verifies: a JIT fixture's receipt must
+    // carry the package-root entry, an AOT fixture's the /$bunfs/root entry. Accepting either for
+    // both would hide a receipt whose intent was computed for the other variant's entry.
     .replace(/"intent":\s*"([a-f0-9]{64})"/g, (whole, hash: string) =>
-      hash === entryIntent(ROOT) || hash === entryIntent("/$bunfs/root") ? '"intent":"<INTENT>"' : whole);
+      hash === entryIntent(variant === "aot" ? "/$bunfs/root" : ROOT) ? '"intent":"<INTENT>"' : whole);
   const verifyReceipt = (kind: string, hash: string, hex: number, digestInput: () => string): string => {
     const expected = createHash("sha256").update(digestInput()).digest("hex").slice(0, hex);
     return hash === expected ? `${kind}-<PATHHASH>.json` : `${kind}-${hash}.json`;
@@ -205,8 +208,9 @@ function mask(text: string, fx: Fixture): string {
       `<FX>/hub/research/setup/${verifyReceipt("console", hash, 16, () => join(fx.root, "hub/console/plugins/ares.json"))}`);
   let out = verified;
   if (ledgerHash !== undefined) {
-    // study_stream nextCursor: v1:<eventCount>:<ledger digest>.
-    out = out.replace(new RegExp(`v1:\\d+:${ledgerHash}\\b`, "g"), "v1:<COUNT>:<LEDGERHASH>");
+    // study_stream nextCursor: v1:<eventCount>:<ledger digest>. Keep the event count and mask
+    // only the verified digest, so a cursor claiming a different position still differs.
+    out = out.replace(new RegExp(`v1:(\\d+):${ledgerHash}\\b`, "g"), (_whole, count: string) => `v1:${count}:<LEDGERHASH>`);
   }
   if (sourceHash !== undefined && capturedHashes !== undefined) {
     // provenance sourceSha256 is sha256(canonical({directories, files})) over the captured files,
@@ -223,10 +227,17 @@ function mask(text: string, fx: Fixture): string {
         capturedHashes.get(file) === hash
           ? `${q1}"file${q2}":${q3}"${file}${q4}"${q5},${q6}"sha256${q7}":${q8}"<FILEHASH>${q9}"` : whole);
     // provenance cursor: base64url(JSON with .source = source hash) + "." + sha256 of that JSON.
-    out = out.replace(/([A-Za-z0-9_-]+\.)[a-f0-9]{64}/g, (whole, prefix: string) => {
+    // Validate the checksum as src/provenance.ts continuation() does before trusting the prefix:
+    // sha256 of the decoded JSON must equal the suffix, and the decoded source must be the
+    // recomputed source hash, before either is normalized.
+    out = out.replace(/([A-Za-z0-9_-]+)\.([a-f0-9]{64})/g, (whole, encoded: string, checksum: string) => {
       try {
-        const payload = Buffer.from(prefix.slice(0, -1), "base64url").toString("utf8");
-        return JSON.parse(payload)?.source === sourceHash ? `${prefix}<CURSORHASH>` : whole;
+        const payload = Buffer.from(encoded, "base64url").toString("utf8");
+        if (sha256(payload) !== checksum) return whole;
+        if (JSON.parse(payload)?.source !== sourceHash) return whole;
+        const decoded = JSON.parse(payload) as Record<string, unknown>;
+        decoded.source = "<SOURCEHASH>";
+        return `${Buffer.from(JSON.stringify(decoded), "utf8").toString("base64url")}.<CURSORHASH>`;
       } catch { return whole; }
     });
   }
@@ -234,7 +245,7 @@ function mask(text: string, fx: Fixture): string {
 }
 
 // Files written: every regular file and symlink under the fixture root, keyed by masked path, valued by masked hash.
-function snapshot(fx: Fixture): Map<string, string> {
+function snapshot(fx: Fixture, variant: Variant): Map<string, string> {
   const files = new Map<string, string>();
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
@@ -243,7 +254,7 @@ function snapshot(fx: Fixture): Map<string, string> {
       if (path === join(fx.repo, ".git") || /\/(?:Library\/Caches\/bun|\.cache\/bun|\.bun\/install\/cache)$/.test(path)) continue;
       const info = lstatSync(path);
       if (info.isDirectory()) walk(path);
-      else if (info.isSymbolicLink()) files.set(mask(path, fx), "link:" + mask(readlinkSync(path), fx));
+      else if (info.isSymbolicLink()) files.set(mask(path, fx, variant), "link:" + mask(readlinkSync(path), fx, variant));
       else if (info.isFile()) {
         // One bounded, no-follow read enforces the 4 MiB bound itself: the file is never read
         // unbounded, and a file that grows past the bound between the lstat and the read is refused.
@@ -258,10 +269,10 @@ function snapshot(fx: Fixture): Map<string, string> {
         const decodeMask = (text: string): string => text.replace(/"([A-Za-z0-9+/]{16,}={0,2})"/g, (whole, encoded) => {
           const decoded = Buffer.from(encoded, "base64").toString("utf8");
           return Buffer.from(decoded, "utf8").toString("base64") === encoded
-            ? `"${Buffer.from(mask(decoded, fx), "utf8").toString("base64")}"` : whole;
+            ? `"${Buffer.from(mask(decoded, fx, variant), "utf8").toString("base64")}"` : whole;
         });
-        const maskedBody = decodeMask(decodeMask(mask(body, fx)));
-        files.set(mask(path, fx), createHash("sha256").update(maskedBody).digest("hex").slice(0, 16));
+        const maskedBody = decodeMask(decodeMask(mask(body, fx, variant)));
+        files.set(mask(path, fx, variant), createHash("sha256").update(maskedBody).digest("hex").slice(0, 16));
       }
       // Special files (FIFOs, devices) are never read: opening one could hang the check.
     }
@@ -300,16 +311,16 @@ process.stdout.write(JSON.stringify({ wallMs, cpuMs: Number(usage.cpuTime.user +
 `);
 
 function runCli(fx: Fixture, variant: Variant, args: string[], watch = false): { sample: Sample; obs: Observation } {
-  const before = watch ? snapshot(fx) : undefined;
+  const before = watch ? snapshot(fx, variant) : undefined;
   const result = spawnSync([BUN, "--no-env-file", probe], { cwd: stage, env: process.env, stdout: "pipe", stderr: "pipe",
     stdin: Buffer.from(JSON.stringify({ cmd: [...command(variant), ...args], cwd: fx.root, env: fx.env })) });
   if (result.exitCode !== 0) throw new Error(`probe failed: ${result.stderr.toString()}`);
   const report = JSON.parse(result.stdout.toString()) as Sample & { status: number | null; stdout: string; stderr: string };
-  const text = (value: string) => mask(Buffer.from(value, "base64").toString("utf8"), fx);
+  const text = (value: string) => mask(Buffer.from(value, "base64").toString("utf8"), fx, variant);
   return {
     sample: { wallMs: report.wallMs, cpuMs: report.cpuMs, rssMb: report.rssMb },
     obs: { status: report.status, stdout: text(report.stdout), stderr: text(report.stderr),
-      written: before ? changes(before, snapshot(fx)) : [] },
+      written: before ? changes(before, snapshot(fx, variant)) : [] },
   };
 }
 
@@ -331,14 +342,16 @@ function peak(hwm: number | undefined, maxRss: bigint | number | undefined, vari
 interface McpRun { status: number | null; written: string[]; transcript: string; stderr: string; startMs: number; idleRssMb: number; callMs: number; peakRssMb: number; tools: string; results: Record<string, string> }
 async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise<McpRun> {
   const study = join(fx.root, "study");
-  const before = snapshot(fx);
+  const before = snapshot(fx, variant);
   const start = now();
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.repo, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const stderrText = new Response(proc.stderr).text();
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  // Every stdout line, masked, in arrival order: the initialize response and lines without an id included.
+  // Every stdout line, raw, in arrival order: the initialize response and lines without an id included.
+  // Masking is deferred until after startMs and callMs are recorded, so fixture hashing never
+  // pollutes the MCP startup or call timing.
   const transcript: string[] = [];
   const waiters = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   const pump = (async () => {
@@ -349,7 +362,7 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
       let newline: number;
       while ((newline = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
-        transcript.push(mask(line, fx));
+        transcript.push(line);
         if (!line.trim()) continue;
         const message = JSON.parse(line) as { id?: number };
         if (typeof message.id === "number") waiters.get(message.id)?.resolve(message);
@@ -371,13 +384,16 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   try {
   const ok = (answer: unknown, what: string) => {
     const message = answer as { error?: unknown; result?: { isError?: boolean } };
-    if (message.error !== undefined || message.result?.isError === true) throw new Error(`ares mcp (${variant}) failed ${what}`);
+    if (message.error !== undefined || message.result === undefined || message.result?.isError === true) throw new Error(`ares mcp (${variant}) failed ${what}`);
     return answer;
   };
   // A refusal is the structured shape src/mcp.ts failureText returns: a result with isError, whose
   // first text parses as {refused:true, issues:[{code,severity,message}]}. A JSON-RPC protocol error,
-  // or any other isError result, is not a refusal and fails here.
-  const expectRefusal = (answer: unknown, what: string) => {
+  // or any other isError result, is not a refusal and fails here. failureText wraps even unexpected
+  // handler exceptions in this shape (code ERROR), so the expected reason is asserted per tool: the
+  // call table names the substring the survey-fixture refusal must carry. A refusal for any other
+  // reason fails, even though both variants would refuse identically.
+  const expectRefusal = (answer: unknown, what: string, reason: string) => {
     const message = answer as { error?: unknown; result?: { isError?: boolean; content?: { type?: string; text?: string }[] } };
     if (message.error !== undefined || message.result?.isError !== true) {
       throw new Error(`ares mcp (${variant}) answered ${what}, expected a refusal`);
@@ -389,6 +405,10 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
     const valid = shape.refused === true && Array.isArray(shape.issues) && shape.issues.length > 0 &&
       shape.issues.every(issue => typeof issue === "object" && issue !== null && "code" in issue && "severity" in issue && "message" in issue);
     if (!valid) throw new Error(`ares mcp (${variant}) refused ${what} without the structured refusal shape`);
+    const issue = (shape.issues as { code?: unknown; message?: unknown }[])[0];
+    if (issue?.code !== "ERROR" || typeof issue.message !== "string" || !issue.message.includes(reason)) {
+      throw new Error(`ares mcp (${variant}) refused ${what} for an unexpected reason: ${JSON.stringify(issue)} (expected message containing ${JSON.stringify(reason)})`);
+    }
   };
   ok(await request(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "aot-measure", version: "1" } }), "initialize");
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
@@ -405,17 +425,18 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   // The timed call must succeed, so failure handling is never counted as work.
   const rules = ok(await request(3, "tools/call", { name: "ares_status", arguments: { study } }), "ares_status");
   const callMs = now() - callStart;
-  const results: Record<string, string> = { ares_status: mask(JSON.stringify(rules), fx) };
+  // Raw answers, masked at return, after the timing spans.
+  const rawResults: Record<string, string> = { ares_status: JSON.stringify(rules) };
   if (families) {
     // One call per registered read-only tool in src/mcp-tools.ts, so a handler whose behavior diverges
-    // in the compiled build is caught, not only the families a first draft sampled. The `refuses` list
-    // is the survey-fixture outcome (mode-gated or state-dependent tools: plan, attempts, ideas,
-    // investigation, retention, lessons, harness, ablation, posthoc, paper check, cite check,
-    // executor hash need experiment state or a stored object); their refusal is validated against
-    // the structured refusal shape and compared like a success, so a variant that answers instead of
-    // refusing fails here. Non-read-only tools are out of scope except ares_gate with action "list",
+    // in the compiled build is caught, not only the families a first draft sampled. A string third
+    // element names the refusal reason the survey fixture must produce (mode-gated or state-dependent
+    // tools: plan, attempts, ideas, investigation, retention, lessons, harness, ablation, posthoc,
+    // paper check, cite check, executor hash need experiment state or a stored object); expectRefusal
+    // asserts that reason, so a variant that answers instead of refusing, or refuses for another
+    // reason, fails here. Non-read-only tools are out of scope except ares_gate with action "list",
     // a read-only action on a write-annotated tool.
-    const calls: [string, object, boolean][] = [
+    const calls: [string, object, string | false][] = [
       ["ares_manifest", {}, false],
       ["ares_status", { study }, false],
       ["ares_gate", { study, action: "list" }, false],
@@ -425,42 +446,42 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
       ["ares_lit_queries", { study }, false],
       ["ares_lit_flow", { study }, false],
       ["ares_lit_card_list", { study }, false],
-      ["ares_plan_show", { study }, true],
-      ["ares_attempt_list", { study }, true],
-      ["ares_attempt_show", { study, id: "0000000000000000" }, true],
-      ["ares_attempt_logs", { study, id: "0000000000000000" }, true],
+      ["ares_plan_show", { study }, "plan: no committed definition"],
+      ["ares_attempt_list", { study }, "study mode must be experiment"],
+      ["ares_attempt_show", { study, id: "0000000000000000" }, "study mode must be experiment"],
+      ["ares_attempt_logs", { study, id: "0000000000000000" }, "study mode must be experiment"],
       ["ares_autonomy_show", { study }, false],
       ["ares_watch_show", { study }, false],
       ["ares_study_stream", { study }, false],
-      ["ares_idea_report", { study }, true],
-      ["ares_investigate_show", { study }, true],
+      ["ares_idea_report", { study }, "study mode must be experiment"],
+      ["ares_investigate_show", { study }, "study mode must be experiment"],
       ["ares_rubric_show", { study }, false],
       ["ares_evidence_list", { study }, false],
       ["ares_dataset_list", { study }, false],
-      ["ares_dataset_show", { study, name: "missing" }, true],
+      ["ares_dataset_show", { study, name: "missing" }, "dataset show: missing does not exist"],
       ["ares_paper_plan_show", { study }, false],
       ["ares_paper_render_show", { study }, false],
-      ["ares_paper_check", { study }, true],
-      ["ares_cite_check", { study, draft: "missing.md" }, true],
+      ["ares_paper_check", { study }, "paper manuscript: missing"],
+      ["ares_cite_check", { study, draft: "missing.md" }, "draft: absolute path required"],
       ["ares_renderer_show", { study }, false],
       ["ares_renderer_check", { study }, false],
-      ["ares_retention_inspect", { study }, true],
-      ["ares_lesson_list", { study }, true],
-      ["ares_lessons", { study }, true],
-      ["ares_lesson_check", { study, name: "missing" }, true],
+      ["ares_retention_inspect", { study }, "study mode must be experiment"],
+      ["ares_lesson_list", { study }, "study mode must be experiment"],
+      ["ares_lessons", { study }, "amem spawn failure"],
+      ["ares_lesson_check", { study, name: "missing" }, "study mode must be experiment"],
       ["ares_skill_list", { study }, false],
       ["ares_skill_check", { study, name: "missing" }, false],
       ["ares_lineage_show", { study }, false],
       ["ares_lineage_compare", { study, attempts: ["0000000000000000"] }, false],
-      ["ares_harness_show", { study }, true],
-      ["ares_harness_stream_show", { study }, true],
-      ["ares_experience_select", { study, selection: { controls: [], lessons: [] } }, true],
-      ["ares_experience_check", { study, round: "missing", model: "m", runtime: "r" }, true],
+      ["ares_harness_show", { study }, "study mode must be experiment"],
+      ["ares_harness_stream_show", { study }, "study mode must be experiment"],
+      ["ares_experience_select", { study, selection: { controls: [], lessons: [] } }, "study mode must be experiment"],
+      ["ares_experience_check", { study, round: "missing", model: "m", runtime: "r" }, "study mode must be experiment"],
       ["ares_review_show", { study }, false],
       ["ares_review_checklist", {}, false],
-      ["ares_ablate_show", { study }, true],
-      ["ares_posthoc_show", { study }, true],
-      ["ares_executor_inputs_hash", { study, path: "missing" }, true],
+      ["ares_ablate_show", { study }, "study mode must be experiment"],
+      ["ares_posthoc_show", { study }, "study mode must be experiment"],
+      ["ares_executor_inputs_hash", { study, path: "missing" }, "study mode must be experiment"],
     ];
     // Completeness guard: every registered read-only tool must appear exactly once above, plus the
     // single write-annotated read-only action ares_gate list. A new read-only tool that nobody
@@ -473,10 +494,10 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
       throw new Error(`family session does not cover every read-only tool (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"}; duplicates: ${covered.length - new Set(covered).size})`);
     }
     let id = 10;
-    for (const [name, args, refuses] of calls) {
+    for (const [name, args, refusal] of calls) {
       const answer = await request(id++, "tools/call", { name, arguments: args });
-      if (refuses) expectRefusal(answer, name); else ok(answer, name);
-      results[name] = mask(JSON.stringify(answer), fx);
+      if (refusal) expectRefusal(answer, name, refusal); else ok(answer, name);
+      rawResults[name] = JSON.stringify(answer);
     }
   }
   const hwm = CHECK ? undefined : highWaterMb(proc.pid);
@@ -490,7 +511,9 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   await pump;
   if (buffer) throw new Error(`ares mcp (${variant}) left an incomplete stdout line`);
   if (status !== 0) throw new Error(`ares mcp (${variant}) exited ${status}`);
-  return { status, written: changes(before, snapshot(fx)), transcript: transcript.join("\n"), stderr: mask(await stderrText, fx), startMs, idleRssMb, callMs, peakRssMb: CHECK ? 0 : peak(hwm, proc.resourceUsage()?.maxRSS, variant),
+  const results: Record<string, string> = {};
+  for (const [name, raw] of Object.entries(rawResults)) results[name] = mask(raw, fx, variant);
+  return { status, written: changes(before, snapshot(fx, variant)), transcript: transcript.map(line => mask(line, fx, variant)).join("\n"), stderr: mask(await stderrText, fx, variant), startMs, idleRssMb, callMs, peakRssMb: CHECK ? 0 : peak(hwm, proc.resourceUsage()?.maxRSS, variant),
     tools: JSON.stringify(listed.result.tools), results };
   } finally {
     // Every path, a failed one included, reaps the child.
@@ -516,10 +539,10 @@ const equivalenceCalls: string[][] = [
 function observe(variant: Variant, args: string[]): Observation {
   const fx = fixtures[variant];
   if (!CHECK) return runCli(fx, variant, args, true).obs;
-  const before = snapshot(fx);
+  const before = snapshot(fx, variant);
   const result = sh([...command(variant), ...args], fx.root, fx.env);
-  return { status: result.status, stdout: mask(result.stdout, fx), stderr: mask(result.stderr, fx),
-    written: changes(before, snapshot(fx)) };
+  return { status: result.status, stdout: mask(result.stdout, fx, variant), stderr: mask(result.stderr, fx, variant),
+    written: changes(before, snapshot(fx, variant)) };
 }
 
 function differences(jit: Observation, aot: Observation): string[] {
