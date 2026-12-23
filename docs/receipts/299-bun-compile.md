@@ -1,28 +1,22 @@
 # Bun compile (AOT) measurement for ares — issue #299, T1–T3
 
-T1 to T3 leave the product and package unchanged. The current script runs
-only the build and equivalence check. Its regression test imports the same
-masking function without starting a build. Both platforms were timed at commit
-`801036297eb61c8a4b08ef6e36ff16089f18182c` (branch
-`test/299-bun-compile-measure` on `b6274ce`, origin/main after the Bun 1.5.0
-pin), with the corrected measurement script. `bun run scripts/aot-measure.ts --check`
-exits 0 at that head: T1 plus the full equivalence pass, no timing.
+This receipt records T1 to T3 at commit
+`801036297eb61c8a4b08ef6e36ff16089f18182c` on both platforms. That revision
+measured the existing product without changing its package. The build flags,
+T2 table, timing results and equivalence differences below all describe
+`8010362`. T4 (#302) changed setup and the release build. See
+[Current equivalence check](#current-equivalence-check) for the behavior of
+the current checkout.
 
-JIT is `bun --smol --no-env-file bin/ares.js` (the `bin/ares.js` shebang's
-command, plus `--no-env-file`).
-AOT is `bun compile bin/ares.js --asset src/ui --asset src/exp --asset package.json`,
-then the executable is moved out of its build tree before it is run, so no
-result depends on the build directory. Both variants run against the same
-synthetic fixture: a fresh study created by the JIT variant
-(`init <study> --question "Fixture question" --mode survey --json`) in a
-per-variant temporary stage with its own `HOME`, `AGENTHUB_HOME`, and `TMPDIR`
-and a `PATH` of only the fixture bin plus `/usr/bin:/bin`. No network, no real
-home. Equivalence compares exit status, stdout and stderr (masked for paths,
-and timestamps) and the files written; MCP equivalence compares the
-whole masked transcript of a session (initialize, `tools/list`, one call per registered
-read-only tool plus gate list) plus exit status and files written. `--check` runs T1 and the equivalence pass
-once, without timing, and exits 1 on any unexpected difference; release jobs
-(T4) will run it.
+At `8010362`, JIT ran `bun --smol --no-env-file bin/ares.js`. The AOT build used
+`bun compile bin/ares.js --asset src/ui --asset src/exp --asset package.json`.
+The script moved the executable out of its build tree before running it.
+For each variant, JIT created a fresh synthetic study with
+`init <study> --question "Fixture question" --mode survey --json`. Each
+fixture had its own `HOME`, `AGENTHUB_HOME` and `TMPDIR`, with only the fixture
+bin and `/usr/bin:/bin` on `PATH`. The runs used no network or real home.
+At that revision, `bun run scripts/aot-measure.ts --check` ran T1 and the
+equivalence pass without timing and exited 0.
 
 ## T1: `bun check --aot bin/ares.js`
 
@@ -47,10 +41,10 @@ Classification:
 No type errors. T1 passes; the three warnings are accepted as-is for a first
 AOT build and are not fixed in this task.
 
-## T2: build and source-assumption items
+## T2: build and source-assumption items at `8010362`
 
 `bun compile bin/ares.js --asset src/ui --asset src/exp --asset package.json`
-builds on both platforms (macOS arm64: 69.2 MB in 0.5 s; Linux x64: 85.9 MB in
+built on both platforms (macOS arm64: 69.2 MB in 0.5 s; Linux x64: 85.9 MB in
 0.8 s). Without the `--asset` flags, disk reads at `import.meta.url`-relative
 paths fail in the compiled build; with them, the files are embedded. Outcomes
 per source-assumption item from #299:
@@ -58,7 +52,7 @@ per source-assumption item from #299:
 | item | assumption | outcome |
 |---|---|---|
 | `src/exp/reuse-runtime.ts:50` | `producerSemantics()` hashes 8 producer sources (`attempts.ts`, `pipeline.ts`, `executor.ts`, `retention-script.ts`, `reuse.ts`, `reuse-runtime.ts`, `reuse-admission.ts`, `metrics.ts`) read next to the module via `import.meta.url` | Resolved by `--asset src/exp`: the sources are embedded and the hash is computed from the embedded bytes. No equivalence call in this task exercises reuse admission (its only caller is `src/exp/reuse-admission.ts`), so the receipt records the mechanism but does not claim an exercised equivalence. |
-| `src/setup.ts:20` | `OWN_ROOT = fileURLToPath(new URL("..", import.meta.url))` | Not resolvable in a compiled build: `import.meta.dir` is under `/$bunfs/root/`, so `OWN_ROOT` becomes `/$bunfs/root`. `setup` still exits 0 and passes the `install()` guard (`package.json` is embedded via `--asset package.json`), but the entry it writes points at `/$bunfs/root/bin/ares.js`, which is not usable on disk. The equivalence pass normalizes `/$bunfs/root` to the package root (and the receipt `intent` digest and path-derived receipt names that depend on it), so the four setup calls compare identical after that one normalization; the underlying limitation still needs a code change or a JIT fallback and is the T4 decision. |
+| `src/setup.ts:20` | `OWN_ROOT = fileURLToPath(new URL("..", import.meta.url))` | Not resolvable in a compiled build: `import.meta.dir` is under `/$bunfs/root/`, so `OWN_ROOT` becomes `/$bunfs/root`. `setup` still exits 0 and passes the `install()` guard (`package.json` is embedded via `--asset package.json`), but the entry it writes points at `/$bunfs/root/bin/ares.js`, which is not usable on disk. The equivalence pass normalizes `/$bunfs/root` to the package root (and the receipt `intent` digest and path-derived receipt names that depend on it), so the four setup calls compare identical after that one normalization; the unusable entry was left for T4. |
 | `src/ui/plugin.ts:322` | `createPlugin().open()` reads `./panel.js` and `./panel.css` next to the module | Resolved by `--asset src/ui`: both files are embedded. The plugin is only read when the console loads it from disk; `setup console` registers `/$bunfs/root/src/ui/plugin.ts` (same `/$bunfs/root` cause as `setup.ts`), and the plugin's own `sha256` matches between variants. |
 
 ## T3: timing and peak RSS
@@ -111,48 +105,59 @@ Note: the remote mirror has no `node_modules`; the Linux run first executes
 
 ## Equivalence differences
 
-No unexplained difference was found on either platform. Every CLI call
+At `8010362`, neither platform showed an unexplained difference. Every CLI call
 (`--version`, `--help`, `manifest --json`, `playbook`, `status study`, `status study --json`,
-and all four `setup` calls) and every MCP call is identical between variants
-after masking. The MCP family session makes one call per registered read-only tool
+and all four `setup` calls) and every MCP call was identical between variants
+after masking. The MCP family session made one call per registered read-only tool
 (45 calls: all 44 tools in `src/mcp-tools.ts` with `readOnlyHint`, plus
 `ares_gate` with `action: "list"`, a read-only action on a write-annotated
-tool). A completeness guard fails the check if the call list does not cover
-exactly the registered read-only tools, so a new read-only tool cannot
-silently escape equivalence. Each result is validated: successes must carry a
-result, and refusals must be the structured refusal the survey fixture
-produces for that tool, including its expected reason (mode gate, missing
-stored object, or the fixture PATH's missing `amem`), so a refusal for an
-unrelated reason fails even when both variants refuse identically. The measured revision masked durations after timing. The current
-check preserves durations, including the playbook polling limits. The whole masked transcript, exit status, files written, and
-tool list match.
+tool). A completeness guard checked coverage against the registered tools.
+The script validated successful results and expected structured refusals,
+including their reasons. It masked durations after timing. The masked
+transcript, exit status, files written and tool list matched.
 
-The four `setup` calls differ before normalization only by the compiled
-build's `import.meta.dir` being `/$bunfs/root`: `root`, MCP entry args, and
-the plugin `module` use `/$bunfs/root` instead of the package root, and the
-setup receipts embed that entry, its `intent` digest, and path-derived receipt
-names. The measurement normalizes `/$bunfs/root` to the package root, normalizes
-the `intent` digest only after verifying it against the entry this fixture's
-variant actually wrote (package root for JIT, `/$bunfs/root` for AOT), and
-verifies receipt names against the fixture's config path before comparing,
-so the calls compare identical in full. This
-normalization is the only build-dependent difference; the entry an AOT
-`setup --apply` writes is not usable on disk, which T4 must resolve by code
-change or JIT fallback.
+Before normalization, the four `setup` calls differed because the compiled
+build resolved `import.meta.dir` under `/$bunfs/root`. That path appeared in
+`root`, MCP entry arguments and the plugin module path. The measured script
+normalized `/$bunfs/root` to the package root and verified the entry's
+`intent` digest and path-derived receipt names before normalizing them.
+All four calls then matched, even though the compiled `setup --apply` wrote
+an unusable entry pointing to `/$bunfs/root/bin/ares.js`.
 
-Study-derived digests are likewise masked only after verification, never
-wholesale: the `study_stream` nextCursor keeps its event count and is
-normalized only in its digest, which must equal the fixture ledger's sha256;
-the provenance `sourceSha256`, proof hashes, and cursor payloads are
-normalized only when they equal a recomputation from the fixture study's
-captured files (`study.json` and `ledger.jsonl` on a fresh survey fixture),
-done the same way `src/provenance.ts` captures them, and a provenance cursor
-is normalized only after its sha256 checksum verifies against its decoded
-payload. A digest that does not verify is left untouched and fails the
-comparison.
+The measured script also verified study-derived digests before masking
+them. It kept the event count in the `study_stream` cursor and checked the
+digest against the fixture ledger. It recomputed provenance hashes from
+`study.json` and `ledger.jsonl` on the fresh survey fixture and checked each
+provenance cursor's SHA-256 against its decoded payload. Unverified values
+remained visible to the comparison.
 
-`--check` exits 0 only when every call matches after masking and exits 1 on
-anything else, so release jobs (T4) catch a new build-dependent difference.
+## Current equivalence check
+
+T4 (#302) shares the release build flags with the comparator. It embeds only
+the eight producer sources listed in T2. The current check preserves durations,
+including the playbook polling limits. Any `/$bunfs` path in compiled CLI or
+MCP output or a written file fails the check.
+
+After masking fixture-specific values, `--check` accepts three differences
+between JIT and compiled runs:
+
+- For standalone host setup without `--root`, compiled `root` is the executable's
+  directory and `entry` runs that executable with `mcp` as its only argument.
+  The check verifies both fields against each build's expected values. On
+  apply it also verifies the exact Codex and Claude configs and receipts,
+  including the entry digest and saved bytes. Both clients must register the
+  same command, which the check uses for the compiled MCP session.
+- Without `--root`, compiled `setup console` preview and apply must exit 1
+  with empty stdout, the expected diagnostic about loading `plugin.ts` from
+  disk and no writes. With an explicit npm root, preview, apply and undo
+  must match JIT.
+- The compiled reuse probe must return the JIT producer identity or the exact
+  miss `compiled-producer-source-unavailable-use-npm-entry` when it cannot
+  read the embedded sources.
+
+The check also requires a Suite-managed executable to refuse host setup
+with `suite-managed` and leave the fixture unchanged. It exits 0 when all
+checks pass and 1 on any unexpected difference.
 
 ## Reproduce
 
