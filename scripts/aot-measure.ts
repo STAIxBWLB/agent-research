@@ -342,7 +342,7 @@ function peak(hwm: number | undefined, maxRss: bigint | number | undefined, vari
   // for, including the compiler, so an unreadable VmHWM must refuse the sample, not silently
   // fall back to that number. Other platforms have no /proc and use the per-child figure.
   if (platform() === "linux" && hwm === undefined) {
-    throw new Error(`no VmHWM reading for ares mcp (${variant}) on Linux; refusing the parent's maxRSS fallback`);
+    throw new Error(`no VmHWM reading for ares mcp (${variant}) on Linux; refusing the parent's maxRSS fallback; check procfs access and VmHWM availability for child processes, then rerun`);
   }
   const value = hwm ?? (maxRss === undefined ? undefined : maxRssMb(maxRss));
   if (value === undefined || !(value > 0)) throw new Error(`no peak RSS reading for ares mcp (${variant})`);
@@ -356,10 +356,24 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   const before = snapshot(fx, variant);
   const start = now();
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.repo, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  const stderrText = new Response(proc.stderr).text();
+  // Both streams are bounded: a server that logs or streams without end must terminate the
+  // child, not exhaust memory before the request deadline (REVIEW.md bounded-read rule).
+  const STREAM_LIMIT = 32 * 1024 * 1024;
+  const stderrText = (async () => {
+    const reader = proc.stderr.getReader();
+    const decoder = new TextDecoder();
+    let text = "", bytes = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > STREAM_LIMIT) { proc.kill(); throw new Error(`ares mcp (${variant}) exceeded the ${STREAM_LIMIT} byte stderr bound`); }
+      text += decoder.decode(value, { stream: true });
+    }
+  })();
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
+  let buffer = "", stdoutBytes = 0;
   // Every stdout line, raw, in arrival order: the initialize response and lines without an id included.
   // Masking is deferred until after startMs and callMs are recorded, so fixture hashing never
   // pollutes the MCP startup or call timing.
@@ -369,6 +383,8 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
     for (;;) {
       const { value, done } = await reader.read();
       if (done) { buffer += decoder.decode(); return; }
+      stdoutBytes += value.byteLength;
+      if (stdoutBytes > STREAM_LIMIT) { proc.kill(); throw new Error(`ares mcp (${variant}) exceeded the ${STREAM_LIMIT} byte stdout bound`); }
       buffer += decoder.decode(value, { stream: true });
       let newline: number;
       while ((newline = buffer.indexOf("\n")) >= 0) {
@@ -596,6 +612,9 @@ const mcpEquivalence = { jit: await runMcp(fixtures.jit, "jit", true), aot: awai
 if (CHECK) {
   const { jit, aot } = mcpEquivalence;
   const parts = differences({ ...jit, stdout: jit.transcript }, { ...aot, stdout: aot.transcript });
+  // The unmasked tool list: a path inside a tool description must fail --check even though the
+  // masked transcript would compare equal. familySame carries the same test in measurement mode.
+  if (jit.tools !== aot.tools) parts.push("tools/list differs");
   for (const name of Object.keys(jit.results)) {
     if (jit.results[name] !== aot.results[name]) parts.push(`${name} differs`);
   }
@@ -645,7 +664,7 @@ for (let index = 0; index < WARMUP + RUNS; index++) {
   if (sessionKey(round.jit!) !== sessionKey(round.aot!)) timedMismatch.push(`mcp run ${index}: jit and aot stdout differ`);
 }
 // The family sessions (one per variant) are compared in full the same way.
-const familySame = sessionKey(mcpEquivalence.jit) === sessionKey(mcpEquivalence.aot);
+const familySame = sessionKey(mcpEquivalence.jit) === sessionKey(mcpEquivalence.aot) && mcpEquivalence.jit.tools === mcpEquivalence.aot.tools;
 
 // Report.
 const bunVersion = sh([BUN, "--version"], ROOT).stdout.trim();
