@@ -2,11 +2,18 @@
 
 ## Unreleased
 
-- Add checksummed native executables for macOS arm64 and Linux x64 to GitHub releases (#302). Standalone host setup registers the executable directly. Console setup needs an npm root or Agent Suite. The npm package still runs with Bun.
-- Check compiled and JIT behavior before uploading executables, including setup, stage reuse, special files and process deadlines (#305).
+## [0.11.0] - 2026-12-23
 
-- Install Bun 1.5.0 or newer before upgrading `ares`. The CLI now rejects older versions at startup (#298).
-- Bun 1.5 makes `Bun.fetch` read-only, so the test preload can no longer intercept it. The boundary check rejects direct `Bun.fetch` and `Bun["fetch"]` access in `src/` and `bin/`. The preload still guards global `fetch` at runtime (#300).
+- The npm CLI now requires Bun 1.5.0 or newer, up from 1.4.4. Upgrade Bun before upgrading the package. Older runtimes stop at startup (#298, #301).
+- GitHub releases now include native `ares` archives and SHA-256 checksums for macOS arm64 and Linux x64. Standalone host setup registers the executable directly. For console setup, pass `--root ABS` for an npm installation or use Agent Suite (#302, #306).
+- The release workflow compares compiled and JIT behavior before uploading executables. It checks setup and stage reuse, detects special files and bounds child process lifetimes (#299, #304, #305, #306).
+- Bun 1.5 makes `Bun.fetch` read-only. The boundary check rejects direct `Bun.fetch` and `Bun["fetch"]` access in `src/` and `bin/`. The test preload continues to guard global `fetch` at runtime (#300, #301).
+
+### N-1 compatibility with 0.10.2
+
+- **CLI** All 112 command names and usage forms from published 0.10.2 are unchanged. The higher Bun minimum applies to the npm entry.
+- **MCP tools** All 107 tool names and `readOnly` values are unchanged.
+- **Study and ledger formats** Study v2 and ledger event v1 are unchanged. The candidate read 0.10.2 survey and experiment studies and ledgers without rewriting them. Version 0.10.2 read a candidate study and its card passages, and both versions read each other's harness rounds and gate bindings without changing stored bytes.
 
 ## [0.10.2] - 2026-12-10
 
