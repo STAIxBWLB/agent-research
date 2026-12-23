@@ -451,7 +451,8 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   if (!CHECK) {
     await Bun.sleep(300);
     const ps = sh(["ps", "-o", "rss=", "-p", String(proc.pid)], fx.repo);
-    if (ps.status !== 0 || !/^\d+$/.test(ps.stdout.trim())) throw new Error(`ps gave no RSS for ares mcp (${variant})`);
+    if (ps.status !== 0) throw new Error(`ps -o rss= -p ${proc.pid} exited ${ps.status} for ares mcp (${variant}): ${ps.stderr.trim()}; check that ps can see the child under the same account (process visibility), then rerun`);
+    if (!/^\d+$/.test(ps.stdout.trim())) throw new Error(`ps -o rss= -p ${proc.pid} gave non-numeric output for ares mcp (${variant}): ${JSON.stringify(ps.stdout.trim())}; check ps -o rss= -p against a live child under the same account, then rerun`);
     idleRssMb = Number(ps.stdout.trim()) / 1024;
   }
   const callStart = now();
@@ -639,7 +640,7 @@ for (const [op, args] of Object.entries(OPS)) {
     for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
       // Files are snapshotted outside the timed span: the probe times only the call itself.
       const { sample, obs } = runCli(fixtures[variant], variant, args, true);
-      const key = `${obs.status}\n${obs.stdout}\n${obs.stderr}\n${obs.written.join("\n")}`;
+      const key = JSON.stringify([obs.status, obs.stdout, obs.stderr, obs.written]);
       reference[variant] ??= key;
       if (reference[variant] !== key) timedMismatch.push(`${op} ${variant} run ${index} drifted`);
       // Only a successful call is timed work; a shared failure would otherwise pass as equivalent.
@@ -653,7 +654,7 @@ for (const [op, args] of Object.entries(OPS)) {
 // with its own variant's first timed session (drift), and per round with the other variant's session (JIT vs AOT).
 const mcp: Record<Variant, McpRun[]> = { jit: [], aot: [] };
 const mcpReference: Partial<Record<Variant, McpRun>> = {};
-const sessionKey = (run: McpRun) => `${run.status}\n${run.transcript}\n${run.stderr}\n${run.written.join("\n")}\n${run.tools}`;
+const sessionKey = (run: McpRun) => JSON.stringify([run.status, run.transcript, run.stderr, run.written, run.tools]);
 for (let index = 0; index < WARMUP + RUNS; index++) {
   const round: Partial<Record<Variant, McpRun>> = {};
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {

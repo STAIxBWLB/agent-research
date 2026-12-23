@@ -167,5 +167,5 @@ Linux x64, via `dot remote run` (the remote mirror has no `.git`, so the
 commit is passed through an environment variable):
 
 ```sh
-dot remote run .worktrees/299-bun-compile-measure -- 'bun install --frozen-lockfile; ARES_MEASURE_COMMIT=<commit> bun run scripts/aot-measure.ts --runs 15 --warmup 2 --out /tmp/ares-aot-linux.json'
+dot remote run .worktrees/299-bun-compile-measure -- 'bun install --frozen-lockfile && ARES_MEASURE_COMMIT=801036297eb61c8a4b08ef6e36ff16089f18182c bun run scripts/aot-measure.ts --runs 15 --warmup 2 --out /tmp/ares-aot-linux.json'
 ```
