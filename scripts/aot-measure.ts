@@ -73,7 +73,8 @@ process.on("exit", () => {
 });
 
 function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>) {
-  const result = spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  const result = spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe", maxBuffer: 32 * 1024 * 1024 });
+  if (result.exitCode === null) throw new Error(`${command.join(" ")} exceeded the 32 MiB output bound`);
   return { status: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
 function must(command: string[], cwd: string, env?: Record<string, string>): string {
@@ -307,7 +308,8 @@ const probe = join(stage, "probe.ts");
 if (!CHECK) writeFileSync(probe, `
 const { cmd, cwd, env } = JSON.parse(await Bun.stdin.text());
 const start = performance.now();
-const result = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
+const result = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe", maxBuffer: 8 * 1024 * 1024 });
+if (result.exitCode === null) throw new Error("CLI call exceeded the 8 MiB output bound");
 const wallMs = performance.now() - start;
 const usage = result.resourceUsage;
 process.stdout.write(JSON.stringify({ wallMs, cpuMs: Number(usage.cpuTime.user + usage.cpuTime.system) / 1000,
@@ -317,8 +319,10 @@ process.stdout.write(JSON.stringify({ wallMs, cpuMs: Number(usage.cpuTime.user +
 
 function runCli(fx: Fixture, variant: Variant, args: string[], watch = false): { sample: Sample; obs: Observation } {
   const before = watch ? snapshot(fx, variant) : undefined;
-  const result = spawnSync([BUN, "--no-env-file", probe], { cwd: stage, env: process.env, stdout: "pipe", stderr: "pipe",
+  // Sized for the base64 expansion of the probe's 8 MiB inner bound, plus the report envelope.
+  const result = spawnSync([BUN, "--no-env-file", probe], { cwd: stage, env: process.env, stdout: "pipe", stderr: "pipe", maxBuffer: 12 * 1024 * 1024,
     stdin: Buffer.from(JSON.stringify({ cmd: [...command(variant), ...args], cwd: fx.root, env: fx.env })) });
+  if (result.exitCode === null) throw new Error(`timed probe exceeded the 12 MiB output bound for ares ${args.join(" ")} (${variant})`);
   if (result.exitCode !== 0) throw new Error(`probe failed: ${result.stderr.toString()}`);
   const report = JSON.parse(result.stdout.toString()) as Sample & { status: number | null; stdout: string; stderr: string };
   const text = (value: string) => mask(Buffer.from(value, "base64").toString("utf8"), fx, variant);
@@ -649,7 +653,7 @@ for (const [op, args] of Object.entries(OPS)) {
 // with its own variant's first timed session (drift), and per round with the other variant's session (JIT vs AOT).
 const mcp: Record<Variant, McpRun[]> = { jit: [], aot: [] };
 const mcpReference: Partial<Record<Variant, McpRun>> = {};
-const sessionKey = (run: McpRun) => `${run.status}\n${run.transcript}\n${run.stderr}\n${run.written.join("\n")}`;
+const sessionKey = (run: McpRun) => `${run.status}\n${run.transcript}\n${run.stderr}\n${run.written.join("\n")}\n${run.tools}`;
 for (let index = 0; index < WARMUP + RUNS; index++) {
   const round: Partial<Record<Variant, McpRun>> = {};
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
