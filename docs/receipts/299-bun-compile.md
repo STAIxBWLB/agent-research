@@ -1,8 +1,8 @@
 # Bun compile (AOT) measurement for ares — issue #299, T1–T3
 
-Measurement only. No `src/`, `bin/`, or `package.json` changes are made by this
-task; the only new files are `scripts/aot-measure.ts` (the measurement) and
-this receipt. Both platforms were measured at commit
+T1 to T3 leave the product and package unchanged. The current script runs
+only the build and equivalence check. Its regression test imports the same
+masking function without starting a build. Both platforms were timed at commit
 `801036297eb61c8a4b08ef6e36ff16089f18182c` (branch
 `test/299-bun-compile-measure` on `b6274ce`, origin/main after the Bun 1.5.0
 pin), with the corrected measurement script. `bun run scripts/aot-measure.ts --check`
@@ -18,10 +18,9 @@ synthetic fixture: a fresh study created by the JIT variant
 per-variant temporary stage with its own `HOME`, `AGENTHUB_HOME`, and `TMPDIR`
 and a `PATH` of only the fixture bin plus `/usr/bin:/bin`. No network, no real
 home. Equivalence compares exit status, stdout and stderr (masked for paths,
-timestamps, and durations) and the files written; MCP equivalence compares the
-whole masked transcript of a session (initialize, `tools/list`, one call per
-tool family)
-plus exit status and files written. `--check` runs T1 and the equivalence pass
+and timestamps) and the files written; MCP equivalence compares the
+whole masked transcript of a session (initialize, `tools/list`, one call per registered
+read-only tool plus gate list) plus exit status and files written. `--check` runs T1 and the equivalence pass
 once, without timing, and exits 1 on any unexpected difference; release jobs
 (T4) will run it.
 
@@ -89,7 +88,7 @@ per-session high-water mark for MCP.
 
 MCP start to `tools/list` p50 change -79%: met.
 
-### Linux x64 (dgx01, 224 CPUs, kernel 6.8.0-147-generic, Bun 1.5.0, commit `8010362`)
+### Linux x64 (224 CPUs, kernel 6.8.0-147-generic, Bun 1.5.0, commit `8010362`)
 
 | op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
@@ -113,7 +112,7 @@ Note: the remote mirror has no `node_modules`; the Linux run first executes
 ## Equivalence differences
 
 No unexplained difference was found on either platform. Every CLI call
-(`--version`, `--help`, `manifest --json`, `playbook`, `status study --json`,
+(`--version`, `--help`, `manifest --json`, `playbook`, `status study`, `status study --json`,
 and all four `setup` calls) and every MCP call is identical between variants
 after masking. The MCP family session makes one call per registered read-only tool
 (45 calls: all 44 tools in `src/mcp-tools.ts` with `readOnlyHint`, plus
@@ -124,9 +123,8 @@ silently escape equivalence. Each result is validated: successes must carry a
 result, and refusals must be the structured refusal the survey fixture
 produces for that tool, including its expected reason (mode gate, missing
 stored object, or the fixture PATH's missing `amem`), so a refusal for an
-unrelated reason fails even when both variants refuse identically. Masking
-runs after the timing spans, so fixture hashing never enters the MCP start or
-call figures. The whole masked transcript, exit status, files written, and
+unrelated reason fails even when both variants refuse identically. The measured revision masked durations after timing. The current
+check preserves durations, including the playbook polling limits. The whole masked transcript, exit status, files written, and
 tool list match.
 
 The four `setup` calls differ before normalization only by the compiled
@@ -158,14 +156,22 @@ anything else, so release jobs (T4) catch a new build-dependent difference.
 
 ## Reproduce
 
+On either platform, run the equivalence check from the current checkout.
+Add `--keep-stage` to inspect the synthetic fixtures after a failure.
+
 ```sh
-bun run scripts/aot-measure.ts --runs 15 --warmup 2 --out /tmp/ares-aot.json
+bun install --frozen-lockfile
 bun run scripts/aot-measure.ts --check
 ```
 
-Linux x64, via `dot remote run` (the remote mirror has no `.git`, so the
-commit is passed through an environment variable):
+To reproduce the timing tables, use the measured commit reachable through
+`refs/pull/304/head`. The script on `main` has no timing mode. Run the
+following from the repository root on each platform with Bun 1.5.0.
 
 ```sh
-dot remote run .worktrees/299-bun-compile-measure -- 'bun install --frozen-lockfile && ARES_MEASURE_COMMIT=801036297eb61c8a4b08ef6e36ff16089f18182c bun run scripts/aot-measure.ts --runs 15 --warmup 2 --out /tmp/ares-aot-linux.json'
+git fetch origin refs/pull/304/head
+git worktree add --detach .worktrees/299-timing 801036297eb61c8a4b08ef6e36ff16089f18182c
+cd .worktrees/299-timing
+bun install --frozen-lockfile
+ARES_MEASURE_COMMIT=801036297eb61c8a4b08ef6e36ff16089f18182c bun run scripts/aot-measure.ts --runs 15 --warmup 2
 ```
