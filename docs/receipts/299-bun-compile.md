@@ -3,7 +3,7 @@
 Measurement only. No `src/`, `bin/`, or `package.json` changes are made by this
 task; the only new files are `scripts/aot-measure.ts` (the measurement) and
 this receipt. Both platforms were measured at commit
-`968ffa8b1d166eff8a348b753acd3cdb4c7eb6bf` (branch
+`a854b8dcabef1b65695371a788116e9094fe7c02` (branch
 `test/299-bun-compile-measure` on `b6274ce`, origin/main after the Bun 1.5.0
 pin), with the corrected measurement script. `bun run scripts/aot-measure.ts --check`
 exits 0 at that head: T1 plus the full equivalence pass, no timing.
@@ -39,11 +39,11 @@ src/memory/vault-cards.ts(87,52): warning TS100058: the pattern of this regular 
 
 Classification:
 
-| finding | kind | verdict |
-|---|---|---|
-| `src/lit/sources.ts:62` | TS100058 — `new RegExp` from a template with a runtime `name` | warning only; falls back to run-time compilation in the AOT build |
-| `src/memory/vault-cards.ts:84`, `:87` | TS100058 — `new RegExp` from a template with a runtime `key` | warning only; same treatment |
-| 1 regular expression in `@staix/mcp-stdio` | run-time compiled note | dependency, not ares source; MCP equivalence passes with it |
+| finding | kind | source fixability | build-flag requirement | compilation impact |
+|---|---|---|---|---|
+| `src/lit/sources.ts:62` | TS100058 — `new RegExp` from a template with a runtime `name` | Fixable in source: hoist the pattern to a constant or build the `RegExp` from a precompiled literal. Not fixed in this task (measurement only). | None; the build succeeds with the warning. | Warning only; the pattern falls back to run-time compilation in the AOT build. |
+| `src/memory/vault-cards.ts:84`, `:87` | TS100058 — `new RegExp` from a template with a runtime `key` | Fixable in source: same hoist-to-constant treatment. Not fixed in this task. | None; the build succeeds with the warning. | Warning only; run-time compilation fallback, same as above. |
+| 1 regular expression in `@staix/mcp-stdio` | run-time compiled note | Not ares source: fixable only in the pinned `@staix/mcp-stdio` 1.2.1 dependency (a dependency bump, not an ares change). | None. | Note only; MCP equivalence passes with it. |
 
 No type errors. T1 passes; the three warnings are accepted as-is for a first
 AOT build and are not fixed in this task.
@@ -52,7 +52,7 @@ AOT build and are not fixed in this task.
 
 `bun compile bin/ares.js --asset src/ui --asset src/exp --asset package.json`
 builds on both platforms (macOS arm64: 69.2 MB in 0.5 s; Linux x64: 85.9 MB in
-0.8 s). Without the `--asset` flags, disk reads at `import.meta.url`-relative
+0.9 s). Without the `--asset` flags, disk reads at `import.meta.url`-relative
 paths fail in the compiled build; with them, the files are embedded. Outcomes
 per source-assumption item from #299:
 
@@ -70,39 +70,39 @@ variant after 2 warm-ups, variants interleaved, cwd the fixture repository.
 Peak RSS is the maximum over the samples for CLI ops and the p50/p95 of the
 per-session high-water mark for MCP.
 
-### macOS arm64 (18 CPUs, kernel 27.2.0, Bun 1.5.0, commit `968ffa8`)
+### macOS arm64 (18 CPUs, kernel 27.2.0, Bun 1.5.0, commit `a854b8d`)
 
 | op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 53.7 / 63.1 | 11.6 / 13.1 | 72.5 | 10.0 | 46.2 | 22.1 | -78% | met |
-| `--help` | 54.6 / 67.1 | 12.2 / 15.0 | 74.3 | 10.3 | 51.6 | 24.0 | -78% | not gated |
-| `status study` | 56.8 / 63.5 | 12.9 / 15.2 | 76.2 | 10.6 | 48.8 | 24.5 | -77% | met |
+| `--version` | 65.8 / 82.3 | 13.3 / 25.8 | 82.8 | 10.7 | 48.3 | 22.1 | -80% | met |
+| `--help` | 58.6 / 70.6 | 12.7 / 14.4 | 79.6 | 10.4 | 53.0 | 23.9 | -78% | not gated |
+| `status study` | 71.3 / 106.6 | 14.3 / 22.0 | 79.7 | 11.6 | 49.8 | 24.5 | -80% | met |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 57.9 / 94.7 | 12.9 / 17.4 |
-| idle RSS MiB (300 ms after `tools/list`) | 52.0 / 53.4 | 24.7 / 24.7 |
-| one call (`ares_status study`) ms | 1.9 / 3.3 | 0.9 / 1.6 |
-| peak RSS MiB over the session | 52.9 / 54.1 | 26.3 / 26.3 |
+| start to `tools/list` ms | 76.5 / 99.7 | 15.0 / 17.8 |
+| idle RSS MiB (300 ms after `tools/list`) | 51.4 / 54.8 | 24.7 / 24.7 |
+| one call (`ares_status study`) ms | 2.2 / 3.2 | 1.1 / 2.3 |
+| peak RSS MiB over the session | 52.0 / 55.7 | 26.3 / 26.3 |
 
-MCP start to `tools/list` p50 change -78%: met.
+MCP start to `tools/list` p50 change -80%: met.
 
-### Linux x64 (dgx01, 224 CPUs, kernel 6.8.0-147-generic, Bun 1.5.0, commit `968ffa8`)
+### Linux x64 (dgx01, 224 CPUs, kernel 6.8.0-147-generic, Bun 1.5.0, commit `a854b8d`)
 
 | op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |
 |---|---|---|---|---|---|---|---|---|
-| `--version` | 50.9 / 52.5 | 7.3 / 9.5 | 66.6 | 7.1 | 29.8 | 26.3 | -86% | met |
-| `--help` | 54.1 / 55.3 | 8.6 / 9.7 | 72.3 | 8.3 | 33.3 | 29.8 | -84% | not gated |
-| `status study` | 54.1 / 56.3 | 7.8 / 9.0 | 69.2 | 7.6 | 31.5 | 28.0 | -85% | met |
+| `--version` | 50.4 / 52.8 | 6.9 / 8.0 | 64.9 | 6.7 | 29.8 | 26.3 | -86% | met |
+| `--help` | 53.9 / 55.7 | 8.4 / 10.0 | 73.0 | 8.0 | 31.5 | 29.8 | -84% | not gated |
+| `status study` | 54.3 / 56.4 | 7.5 / 8.3 | 69.4 | 7.3 | 33.3 | 28.0 | -86% | met |
 
 | MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |
 |---|---|---|
-| start to `tools/list` ms | 56.2 / 57.9 | 10.1 / 11.5 |
-| idle RSS MiB (300 ms after `tools/list`) | 41.9 / 42.3 | 30.9 / 31.2 |
-| one call (`ares_status study`) ms | 2.6 / 3.3 | 1.0 / 1.6 |
-| peak RSS MiB over the session | 42.4 / 42.7 | 32.0 / 32.2 |
+| start to `tools/list` ms | 55.9 / 59.5 | 9.1 / 10.6 |
+| idle RSS MiB (300 ms after `tools/list`) | 41.7 / 42.1 | 30.9 / 31.1 |
+| one call (`ares_status study`) ms | 2.5 / 2.8 | 0.9 / 1.6 |
+| peak RSS MiB over the session | 42.2 / 42.7 | 32.0 / 32.2 |
 
-MCP start to `tools/list` p50 change -82%: met.
+MCP start to `tools/list` p50 change -84%: met.
 
 Note: the remote mirror has no `node_modules`; the Linux run first executes
 `bun install --frozen-lockfile`, otherwise `bun compile` fails with
@@ -113,16 +113,15 @@ Note: the remote mirror has no `node_modules`; the Linux run first executes
 No unexplained difference was found on either platform. Every CLI call
 (`--version`, `--help`, `manifest --json`, `playbook`, `status study --json`,
 and all four `setup` calls) and every MCP call is identical between variants
-after masking. The MCP family session makes one read-only call per tool family
-(21 calls: `ares_manifest`, `ares_status`, `ares_gate`, `ares_playbook`,
-`ares_console_list`, `ares_lit_list`, `ares_plan_show`, `ares_attempt_list`,
-`ares_autonomy_show`, `ares_watch_show`, `ares_study_stream`,
-`ares_idea_report`, `ares_investigate_show`, `ares_rubric_show`,
-`ares_evidence_list`, `ares_dataset_list`, `ares_paper_plan_show`,
-`ares_retention_inspect`, `ares_lesson_list`, `ares_skill_list`,
-`ares_lineage_show`), with each result validated (success or the mode-gated
-refusal the survey fixture produces) and compared; the whole masked transcript,
-exit status, files written, and tool list match.
+after masking. The MCP family session makes one call per registered read-only tool
+(45 calls: all 44 tools in `src/mcp-tools.ts` with `readOnlyHint`, plus
+`ares_gate` with `action: "list"`, a read-only action on a write-annotated
+tool). A completeness guard fails the check if the call list does not cover
+exactly the registered read-only tools, so a new read-only tool cannot
+silently escape equivalence. Each result is validated (success, or the
+structured refusal the survey fixture produces for mode-gated tools) and
+compared; the whole masked transcript, exit status, files written, and tool
+list match.
 
 The four `setup` calls differ before normalization only by the compiled
 build's `import.meta.dir` being `/$bunfs/root`: `root`, MCP entry args, and
@@ -134,6 +133,15 @@ path before comparing, so the calls compare identical in full. This
 normalization is the only build-dependent difference; the entry an AOT
 `setup --apply` writes is not usable on disk, which T4 must resolve by code
 change or JIT fallback.
+
+Study-derived digests are likewise masked only after verification, never
+wholesale: the `study_stream` nextCursor is normalized only when its digest
+equals the fixture ledger's sha256; the provenance `sourceSha256`, proof
+hashes, and cursor payloads are normalized only when they equal a
+recomputation from the fixture study's captured files (`study.json` and
+`ledger.jsonl` on a fresh survey fixture), done the same way
+`src/provenance.ts` captures them. A digest that does not verify is left
+untouched and fails the comparison.
 
 `--check` exits 0 only when every call matches after masking and exits 1 on
 anything else, so release jobs (T4) catch a new build-dependent difference.
