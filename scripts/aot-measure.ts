@@ -48,6 +48,7 @@ function fixture(stage: string, variant: Variant): Fixture {
   const tmp = join(root, "tmp"), study = join(root, "study");
   for (const dir of [repo, bin, home, hub, tmp, study, join(home, ".codex")]) mkdirSync(dir, { recursive: true });
   const env: Record<string, string> = {
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     HOME: home, AGENTHUB_HOME: hub, TMPDIR: tmp, PATH: `${bin}:${SYSTEM_PATH}`, LANG: "C", NO_COLOR: "1",
     GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE,
@@ -164,8 +165,6 @@ export function snapshot(fx: Fixture, variant: Variant): Map<string, string> {
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
       const path = join(dir, entry);
-      // Ignore only the runtime caches of the JIT entry.
-      if (variant === "jit" && /\/(?:Library\/Caches\/bun|\.cache\/bun|\.bun\/install\/cache)$/.test(path)) continue;
       const info = lstatSync(path);
       if (info.isDirectory()) walk(path);
       else if (info.isSymbolicLink()) files.set(mask(path, fx, variant), "link:" + mask(readlinkSync(path), fx, variant));
