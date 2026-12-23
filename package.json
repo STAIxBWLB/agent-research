@@ -36,7 +36,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "bun x tsc --noEmit && bun scripts/check-boundary.ts && bun scripts/readme-facts.ts && check-docs && bun test --timeout 30000 && bun pm pack --dry-run",
+    "check": "bun x tsc --noEmit && bun check --aot bin/ares.js && bun scripts/check-boundary.ts && bun scripts/readme-facts.ts && check-docs && bun test --timeout 30000 && bun pm pack --dry-run",
     "release:prepare": "bun scripts/release-tag.ts prepare",
     "release:tag": "check-docs --require-fresh && bun scripts/release-tag.ts tag",
     "release:stage": "bun scripts/release.ts stage",

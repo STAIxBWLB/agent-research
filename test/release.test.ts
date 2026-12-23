@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gateRelease, assertManifest, assertPackageFiles, assertToolchain, distTagFor, identity, isolatedEnv, releaseNotes, releaseSection, validateRelease, verifyStaged } from "../scripts/release.ts";
+import { readTextBounded } from "../src/study.ts";
 import { tempDir } from "./helpers.ts";
 const files = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "bin/ares.js", "src/cli.ts", "src/ui/plugin.ts", "src/ui/panel.js", "src/ui/panel.css"];
 const dated = "# Changelog\n\n## Unreleased\n\n## [0.1.0] - 2026-11-05\n\n- Initial publication.\n\n## [0.0.1] - 2026-01-01\n\n- Older fixture.\n";
@@ -83,6 +84,24 @@ test("workflow gate order, aggregate, checkout pins and release smoke remain enf
   expect(rel.jobs.validate!.needs).toBe("gate"); expect(rel.jobs.gate!.permissions!.actions).toBe("read");
   expect(release).not.toContain("bun run check"); expect(release).toContain("bun run release:smoke"); expect(release).toContain("bun scripts/release.ts gate");
   for (const workflow of [check, release]) for (const match of workflow.matchAll(/uses: actions\/checkout@([^ ]+)/g)) expect(match[1]).toBe("d23441a48e516b6c34aea4fa41551a30e30af803");
+});
+
+test("native archive builds cannot block npm or publish from a manual dry run", () => {
+  const workflow = Bun.YAML.parse(readTextBounded(join(import.meta.dir, "../.github/workflows/release.yml"), 65536)) as {
+    on: object; jobs: Record<string, { needs?: string | string[]; if?: string; permissions?: Record<string, string> }>;
+  };
+  const jobs = workflow.jobs;
+  expect(workflow.on).toHaveProperty("workflow_dispatch");
+  expect(jobs.publish!.if).toContain("github.event_name == 'push'");
+  expect(jobs.publish!.needs).toBe("validate");
+  expect(jobs["github-release"]!.needs).toBe("publish");
+  const build = jobs["build-executable"]!, upload = jobs["upload-executables"]!;
+  expect(build.needs).toBe("validate");
+  expect(build.if).toContain("github.event_name == 'workflow_dispatch'");
+  expect(build.permissions).toEqual({ contents: "read" });
+  expect(upload.needs).toEqual(["github-release", "build-executable"]);
+  expect(upload.if).toBe("github.event_name == 'push'");
+  expect(upload.permissions).toEqual({ contents: "write" });
 });
 
 test("publish verifies the artifact without checkout or repository scripts", () => {

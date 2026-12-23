@@ -2,6 +2,8 @@ name: Release
 
 # Readiness work does not create a tag or enable publication.
 on:
+  # Manual runs build and smoke the native archives without publishing.
+  workflow_dispatch:
   push:
     tags: ["v*"]
 
@@ -9,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -18,6 +20,7 @@ env:
 
 jobs:
   gate:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -102,11 +105,56 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-executable:
+    needs: validate
+    # A dispatch skips the tag gate and npm validation. Tag pushes must pass both.
+    if: "!cancelled() && (github.event_name == 'workflow_dispatch' || needs.validate.result == 'success')"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run scripts/aot-measure.ts --check
+      - name: Package and smoke the native executable
+        id: package
+        run: |
+          bash scripts/aot-package.sh "$RUNNER_TEMP/native"
+          version=$(bun -p 'require("./package.json").version')
+          stem="ares-v$version-${{ matrix.target }}"
+          test -f "$RUNNER_TEMP/native/$stem.tar.gz"
+          test -f "$RUNNER_TEMP/native/$stem.sha256"
+          echo "stem=$stem" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/native/${{ steps.package.outputs.stem }}.tar.gz
+            ${{ runner.temp }}/native/${{ steps.package.outputs.stem }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   publish:
     name: Publish approved artifact with npm OIDC
     needs: validate
     # Absent this opt-in, publication is skipped. Readiness work does not set the variable.
-    if: github.repository == 'STAIxBWLB/agent-research' && vars.NPM_PUBLISH_ENABLED == 'true'
+    if: github.event_name == 'push' && github.repository == 'STAIxBWLB/agent-research' && vars.NPM_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-production
@@ -175,6 +223,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/release-github.ts "$RUNNER_TEMP/release-notes.md"
+
+  upload-executables:
+    needs: [github-release, build-executable]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: native-aarch64-apple-darwin
+          path: native
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: native-x86_64-unknown-linux-gnu
+          path: native
+      - name: Verify both pairs before attaching any release asset
+        working-directory: native
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=()
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+            stem="ares-$RELEASE_TAG-$target"
+            sha256sum "$stem.tar.gz" | cmp - "$stem.sha256"
+            files+=("$stem.tar.gz" "$stem.sha256")
+          done
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
   # Lets the family portal re-sync after a release. A separate job keeps the token away from the release-writing steps;
   # it is skipped without the secret and never fails the release.

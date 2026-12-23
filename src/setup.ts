@@ -1,5 +1,6 @@
 import { applyEntry, EntryRefusal, HOSTS, planEntry, readEntryReceipt, resolveHostPaths, undoEntry, type EntryPlan, type EntryTarget, type RefusalCode } from "@staix/agent-hosts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync } from "node:fs";
+import { compiledBuild } from "./compiled.ts";
 import { sessionCwd, sessionHome } from "./session.ts";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -175,12 +176,20 @@ function inspectHost(item: HostSetup, mode: SetupMode, desired: McpEntry, ownsLo
   return action.receiptChange !== "none";
 }
 
+function setupEntry(requestedRoot?: string): Pick<SetupReport, "root" | "entry"> {
+  if (requestedRoot === undefined && compiledBuild()) {
+    return { root: dirname(process.execPath), entry: { command: process.execPath, args: ["mcp"] } };
+  }
+  const root = install(requestedRoot ?? OWN_ROOT);
+  return { root, entry: { command: "bun", args: ["--smol", join(root, "bin", "ares.js"), "mcp"] } };
+}
+
 /** Agent setup only. Console dispatch is deliberately separate for the plugin integration. */
 export function runSetup(target: string, mode: SetupMode, options: { env: NodeJS.ProcessEnv; cwd?: string; root?: string }): SetupReport {
-  if (target === "console") return consoleManifest(mode, options.env, options.root ?? OWN_ROOT, options.root !== undefined);
+  if (target === "console") return consoleManifest(mode, options.env, options.root, options.root !== undefined);
   if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target)) fail("unknown target", `use ${SETUP_TARGETS.join("|")}|all|console`);
   if (!["dry-run", "apply", "undo"].includes(mode)) fail("unsupported setup mode", "choose dry-run, apply or undo and rerun ares setup");
-  const env = options.env, root = install(options.root ?? OWN_ROOT), desired: McpEntry = { command: "bun", args: ["--smol", join(root, "bin", "ares.js"), "mcp"] };
+  const env = options.env, { root, entry: desired } = setupEntry(options.root);
   const home = absolute(sessionHome(env), "HOME");
   const family = absolute(env.AGENTHUB_HOME?.trim() || join(home, ".agenthub"), "AGENTHUB_HOME");
   const receiptDir = join(family, "research", "setup");
@@ -188,7 +197,8 @@ export function runSetup(target: string, mode: SetupMode, options: { env: NodeJS
   const paths = resolveHostPaths({ env, home, hosts: targets,
     ...(target === "agy" ? { scopes: ["project"], workspaceRoot: absolute(options.cwd ?? sessionCwd(), "cwd") } : {}) });
   const suitePackages = paths.suiteReceipts && join(dirname(paths.suiteReceipts), "pkgs", "ares");
-  const suiteInstall = suitePackages !== undefined && root.startsWith(suitePackages + sep);
+  const suiteInstall = suitePackages !== undefined && (root.startsWith(suitePackages + sep)
+    || (compiledBuild() && realpathSync(process.execPath).startsWith(suitePackages + sep)));
   const report: SetupReport = { mode, applied: false, root, entry: desired, actions: [], notes: target === "all" ? ["all covers user-level clients; run ares setup agy from its workspace separately"] : [] };
   const items = targets.map(host => {
     const format = HOSTS[host].format;
@@ -271,10 +281,13 @@ function privateModesNeeded(file: string): boolean {
   try { return (lstatSync(file).mode & 0o777) !== 0o600; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; return false; }
 }
 /** Console registration is separate from agent-client `all`; no instruction blocks or other manifests are touched. */
-export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv, requestedRoot = OWN_ROOT, versioned = false): SetupReport {
+export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv, requestedRoot?: string, versioned = false): SetupReport {
   if (!["dry-run", "apply", "undo"].includes(mode)) fail("unsupported setup mode", "choose dry-run, apply or undo and rerun ares setup");
-  const root = install(requestedRoot), module = join(root, "src", "ui", "plugin.ts");
-  const mcp: McpEntry = { command: "bun", args: ["--smol", join(root, "bin", "ares.js"), "mcp"] };
+  if (requestedRoot === undefined && compiledBuild() && mode !== "undo") {
+    fail("agent-console must import plugin.ts from disk", "run ares setup console --apply --root ABS for an npm install or let asuite register it");
+  }
+  const { root, entry: mcp } = setupEntry(requestedRoot);
+  const module = join(root, "src", "ui", "plugin.ts");
   let desired: ConsoleManifest | undefined;
   if (mode !== "undo") {
     guard(module, false);
@@ -283,7 +296,7 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv, request
     catch { fail("console plugin module is missing, unreadable or over 4 MiB", "select an intact release containing src/ui/plugin.ts and rerun ares setup console"); }
     desired = { api: 1, tool: "ares", module, sha256: sha256(bytes) };
   }
-  const pkg = record(JSON.parse(read(join(root, "package.json"), 65_536, false)!)), version = pkg.version;
+  const version = versioned ? record(JSON.parse(read(join(root, "package.json"), 65_536, false)!)).version : undefined;
   if (versioned && (typeof version !== "string" || version.length > 64 || !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+][0-9A-Za-z.+-]{1,40})?$/.test(version))) fail("release version cannot name a console registration", "use an agent-research root with a semantic package version: three 1..9-digit parts, optional -/+ suffix of 1..40 characters from 0-9A-Za-z.+-, and at most 64 characters total");
   const family = absolute(env.AGENTHUB_HOME?.trim() || join(absolute(sessionHome(env), "HOME"), ".agenthub"), "AGENTHUB_HOME");
   const file = join(family, "console", "plugins", versioned ? `ares@${version}.json` : "ares.json");
