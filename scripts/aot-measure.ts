@@ -228,7 +228,7 @@ function changes(before: Map<string, string>, after: Map<string, string>): strin
 
 interface Observation { status: number | null; stdout: string; stderr: string; written: string[] }
 
-interface McpRun { status: number; written: string[]; transcript: string; stderr: string; tools: string; results: Record<string, string> }
+interface McpRun { status: number; written: string[]; transcript: string; stderr: string; tools: string }
 async function runMcp(stage: string, fx: Fixture, variant: Variant): Promise<McpRun> {
   const study = join(fx.root, "study");
   const before = snapshot(fx, variant);
