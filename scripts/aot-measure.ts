@@ -46,6 +46,8 @@ if (CHECK && [...parsed.keys()].some(key => key !== "--check" && key !== "--keep
 }
 const integer = (text: string) => /^\d+$/.test(text) ? Number(text) : Number.NaN;
 const RUNS = integer(parsed.get("--runs") ?? "15"), WARMUP = integer(parsed.get("--warmup") ?? "2");
+// The 25% gate is decided only at the design sample: >= 15 runs after >= 2 warm-ups.
+const gateReady = RUNS >= 15 && WARMUP >= 2;
 if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
   throw new Error("--runs takes a positive integer and --warmup a non-negative integer");
 }
@@ -664,20 +666,20 @@ for (const [op, byVariant] of Object.entries(samples)) {
   const jw = pct(j.map(s => s.wallMs), 50), aw = pct(a.map(s => s.wallMs), 50);
   const change = (aw - jw) / jw * 100;
   const gated = op !== "--help";
-  if (gated) gate[op] = change <= -25;
+  if (gated && gateReady) gate[op] = change <= -25;
   lines.push(`| \`${op}\` | ${f1(jw)} / ${f1(pct(j.map(s => s.wallMs), 95))} | ${f1(aw)} / ${f1(pct(a.map(s => s.wallMs), 95))} | ` +
     `${f1(pct(j.map(s => s.cpuMs), 50))} | ${f1(pct(a.map(s => s.cpuMs), 50))} | ${f1(Math.max(...j.map(s => s.rssMb)))} | ` +
-    `${f1(Math.max(...a.map(s => s.rssMb)))} | ${change.toFixed(0)}% | ${gated ? (gate[op] ? "met" : "not met") : "not gated"} |`);
+    `${f1(Math.max(...a.map(s => s.rssMb)))} | ${change.toFixed(0)}% | ${gated ? (gateReady ? (gate[op] ? "met" : "not met") : "exploratory") : "not gated"} |`);
 }
 const mj = mcp.jit, ma = mcp.aot;
 const mcpRow = (label: string, pick: (run: McpRun) => number) =>
   `| ${label} | ${f1(pct(mj.map(pick), 50))} / ${f1(pct(mj.map(pick), 95))} | ${f1(pct(ma.map(pick), 50))} / ${f1(pct(ma.map(pick), 95))} |`;
 const startChange = (pct(ma.map(r => r.startMs), 50) - pct(mj.map(r => r.startMs), 50)) / pct(mj.map(r => r.startMs), 50) * 100;
-gate["mcp start to tools/list"] = startChange <= -25;
+if (gateReady) gate["mcp start to tools/list"] = startChange <= -25;
 lines.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|---|",
   mcpRow("start to `tools/list` ms", r => r.startMs), mcpRow("idle RSS MiB (300 ms after `tools/list`)", r => r.idleRssMb),
   mcpRow("one call (`ares_status study`) ms", r => r.callMs), mcpRow("peak RSS MiB over the session", r => r.peakRssMb),
-  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"] ? "met" : "not met"}.`);
+  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gateReady ? (gate["mcp start to tools/list"] ? "met" : "not met") : "exploratory"}.`);
 lines.push("", "Equivalence (exit status, masked stdout and stderr, files written):", "");
 for (const row of equivalence) lines.push(`- \`ares ${row.call}\`: ${row.same ? "same" : `DIFFERS (${row.detail})`} (exit ${row.jit.status})`);
 lines.push(`- MCP family session, whole masked stdout and stderr (initialize, tools/list, every call): ${familySame ? "same" : "DIFFERS"}`);
