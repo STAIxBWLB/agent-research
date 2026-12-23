@@ -1,3 +1,4 @@
+import { compiledBuild } from "../compiled.ts";
 import { fileURLToPath } from "node:url";
 import { version } from "../../package.json";
 import { canonical, type ProtocolDefinition } from "./protocol.ts";
@@ -12,11 +13,12 @@ export interface StageReuseSourceFacts {
   runtime: { semantics: string; producerVersion: string };
   platform: { os: string; arch: string; abi: string };
 }
-export type StageReuseSourceMissReason = "unsupported-study" | "outside-investigation" | "population-unavailable" | "population-changed" | "unsupported-gpu-abi" | "producer-runtime-unavailable" | "producer-source-unavailable" | "platform-unavailable" | "unsupported-platform";
+export const COMPILED_SOURCE_MISS = "compiled-producer-source-unavailable-use-npm-entry";
+export type StageReuseSourceMissReason = typeof COMPILED_SOURCE_MISS | "unsupported-study" | "outside-investigation" | "population-unavailable" | "population-changed" | "unsupported-gpu-abi" | "producer-runtime-unavailable" | "producer-source-unavailable" | "platform-unavailable" | "unsupported-platform";
 export type StageReuseSourceFactsResult = StageReuseSourceFacts | { reason: StageReuseSourceMissReason };
 export const REUSE_FACTS_OUTPUT_BYTES = 4096, REUSE_FACTS_TIMEOUT_MS = 5000;
 const PRODUCER_SOURCE_BYTES = 256 * 1024;
-const PRODUCER_SOURCES = ["attempts.ts", "pipeline.ts", "executor.ts", "retention-script.ts", "reuse.ts", "reuse-runtime.ts", "reuse-admission.ts", "metrics.ts"] as const;
+export const PRODUCER_SOURCES = ["attempts.ts", "pipeline.ts", "executor.ts", "retention-script.ts", "reuse.ts", "reuse-runtime.ts", "reuse-admission.ts", "metrics.ts"] as const;
 const PLATFORM_SCRIPT = String.raw`import hashlib,json,os,platform,subprocess,sys
 cpu={'count':os.cpu_count(),'byteorder':sys.byteorder}
 if sys.platform=='linux':
@@ -44,11 +46,15 @@ function population(dir: string, protocol: ProtocolDefinition) {
   // Null is deliberate: an absent file is different from any present reservation value.
   return { selection, sha256: sha256(canonical({ v: 1, selection: selection ?? null, reservedSeeds: reservedSeeds ?? null })) };
 }
-function producerSemantics(): string | undefined {
+export function producerSemantics(): { semantics: string } | { reason: StageReuseSourceMissReason } {
   const bun = process.versions.bun;
-  if (!identity(bun)) return undefined;
-  const sources = PRODUCER_SOURCES.map(name => [name, sha256(readBytesBounded(fileURLToPath(new URL(`./${name}`, import.meta.url)), PRODUCER_SOURCE_BYTES))]);
-  return `ares-stage-v2/reuse-1:${sha256(canonical({ bun, sources }))}`;
+  if (!identity(bun)) return { reason: "producer-runtime-unavailable" };
+  try {
+    const sources = PRODUCER_SOURCES.map(name => [name, sha256(readBytesBounded(fileURLToPath(new URL(`./${name}`, import.meta.url)), PRODUCER_SOURCE_BYTES))]);
+    return { semantics: `ares-stage-v2/reuse-1:${sha256(canonical({ bun, sources }))}` };
+  } catch {
+    return { reason: compiledBuild() ? COMPILED_SOURCE_MISS : "producer-source-unavailable" };
+  }
 }
 export function isInvestigationRun(run: string, selection: { run: string } | undefined): boolean {
   return selection?.run === run && !["ablate", "final", "posthoc"].includes(run);
@@ -65,10 +71,9 @@ export async function reuseSourceFacts(dir: string, attempt: Attempt, ctx: Attem
   } catch { return { reason: "population-unavailable" }; }
   if (attempt.stage !== "candidate" || !isInvestigationRun(attempt.run, before.selection)) return { reason: "outside-investigation" };
   if (protocol.limits.gpus > 0) return { reason: "unsupported-gpu-abi" };
-  if (!identity(process.versions.bun)) return { reason: "producer-runtime-unavailable" };
-  let semantics: string | undefined;
-  try { semantics = producerSemantics(); } catch { return { reason: "producer-source-unavailable" }; }
-  if (!semantics) return { reason: "producer-runtime-unavailable" };
+  const producer = producerSemantics();
+  if ("reason" in producer) return producer;
+  const { semantics } = producer;
   let response;
   try {
     response = await runOnExecutor(attempt.executor, "python3", ["-I", "-S", "-c", PLATFORM_SCRIPT], ctx.runner ?? spawnRunner, { timeoutMs: REUSE_FACTS_TIMEOUT_MS, maxOutputBytes: REUSE_FACTS_OUTPUT_BYTES });

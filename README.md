@@ -44,6 +44,24 @@ ares --help
 
 Keep `$HOME/.local/bin` on `PATH`. If Suite preserved an existing executable, check its owner. To switch, move your standalone file outside `PATH`, rerun `asuite install ares` and check `command -v ares` and `asuite list`. Use `asuite update ares` for the Suite-managed copy. Preview MCP registration with `asuite sync --tools ares --hosts claude`. Review the preview before adding `--apply`. Use a single owner for the host entry.
 
+### Compiled executable
+
+For macOS arm64 (`aarch64-apple-darwin`) and Linux x64 (`x86_64-unknown-linux-gnu`),
+look for `ares-v<version>-<target>.tar.gz` and the matching `.sha256` on the
+[release page](https://github.com/STAIxBWLB/agent-research/releases).
+Download both into an empty directory. Run `shasum -a 256 -c ares-v<version>-<target>.sha256`
+with the actual filename before extracting the single `ares` executable.
+If the checksum fails, stop. If the pair is unavailable for your platform,
+use the npm installation above to run with Bun (JIT).
+
+Move the executable to its permanent location before setup. Standalone
+`ares setup <host> --apply` registers that executable with `mcp` as its only
+argument. With `--root ABS`, it registers the npm entry instead. The console
+loads its plugin from disk, so use `ares setup console --apply --root ABS`
+with the absolute npm package directory, or let Agent Suite register it.
+For `compiled-producer-source-unavailable-use-npm-entry`, run stage reuse
+from the npm installation.
+
 ### Standalone host setup
 
 In the examples below, `ares` means the executable `bin/ares.js`; use `bun bin/ares.js` from the checkout when it is not on PATH. Register its MCP entry with an agent client using a write-free preview, then apply only the inspected plan:
@@ -55,7 +73,7 @@ ares setup agy --apply --json
 ares setup console --apply --json
 ```
 
-Targets are `claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, `agy`, `all` and `console`. `all` covers the six user-level agent clients; it excludes workspace-local `agy` and the separate console registration. Run `setup agy` from its workspace. Setup edits only the ares MCP server entry. The package supplies its research instruction block through the manifest, and host tooling installs that block. The command is `bun --smol <root>/bin/ares.js mcp`.
+Targets are `claude`, `codex`, `kimi`, `pi`, `qwen`, `jcode`, `agy`, `all` and `console`. `all` covers the six user-level agent clients; it excludes workspace-local `agy` and the separate console registration. Run `setup agy` from its workspace. Setup edits only the ares MCP server entry. The package supplies its research instruction block through the manifest, and host tooling installs that block. The npm command is `bun --smol <root>/bin/ares.js mcp`.
 
 Setup is dry-run by default and lists config, receipt and lock paths plus the entry it would change. `--apply` writes a private receipt under `$AGENTHUB_HOME/research/setup/` before changing the client file, is idempotent, and preserves unrelated settings. `--undo` restores the prior entry while the installed entry is unchanged. If you removed the installed entry yourself, undo consumes its receipt and leaves the config as-is. Edits to the installed entry are refused and retained. Config/receipt links and foreign-owned mutable paths are refused. A per-config exclusive lock serializes writers; a stale lock requires checking that its owner is no longer active before manual cleanup. Setup refuses to preview or apply changes to an MCP entry managed by asuite and directs you to run `asuite sync`. When an ares receipt exists, `--undo` also refuses an asuite-managed entry and directs you to `asuite sync`. Preview, apply and receipt-backed undo refuse a relative `AGENT_SUITE_HOME` and unreadable or linked suite receipts. With no ares receipt, undo leaves the entry alone and reports `change: "none"` and `applied: false`, regardless of suite receipt state or `AGENT_SUITE_HOME`. `AGENTHUB_HOME`, if set, must be absolute for setup to locate its own receipts.
 

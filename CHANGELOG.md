@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add checksummed native executables for macOS arm64 and Linux x64 to GitHub releases (#302). Standalone host setup registers the executable directly. Console setup needs an npm root or Agent Suite. The npm package still runs with Bun.
+- Check compiled and JIT behavior before uploading executables, including setup, stage reuse, special files and process deadlines (#305).
+
 - Install Bun 1.5.0 or newer before upgrading `ares`. The CLI now rejects older versions at startup (#298).
 - Bun 1.5 makes `Bun.fetch` read-only, so the test preload can no longer intercept it. The boundary check rejects direct `Bun.fetch` and `Bun["fetch"]` access in `src/` and `bin/`. The preload still guards global `fetch` at runtime (#300).
 

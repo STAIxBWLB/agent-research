@@ -160,6 +160,7 @@ On either platform, run the equivalence check from the current checkout.
 Add `--keep-stage` to inspect the synthetic fixtures after a failure.
 
 ```sh
+set -e
 bun install --frozen-lockfile
 bun run scripts/aot-measure.ts --check
 ```
@@ -169,6 +170,7 @@ To reproduce the timing tables, use the measured commit reachable through
 following from the repository root on each platform with Bun 1.5.0.
 
 ```sh
+set -e
 git fetch origin refs/pull/304/head
 git worktree add --detach .worktrees/299-timing 801036297eb61c8a4b08ef6e36ff16089f18182c
 cd .worktrees/299-timing

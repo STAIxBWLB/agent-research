@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEntry, planEntry, resolveHostPaths, SETUP_CONFIG_BYTES } from "@staix/agent-hosts";
+import * as compiled from "../src/compiled.ts";
 import { runSetup } from "../src/setup.ts";
 import { run } from "../src/cli.ts";
 import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
@@ -507,4 +508,63 @@ test("legacy Codex undo restores raw TOML values and preserves unrelated live by
   expect(restored).toContain(unrelated);
   expect(Bun.TOML.parse(restored)).toEqual(Bun.TOML.parse(priorToml + unrelated));
   expect(fs.existsSync(receipt)).toBe(false);
+});
+
+test.each(["claude", "codex"] as const)("compiled %s setup registers the executable unless an npm root is explicit", host => {
+  const f = fixture(), npm = root();
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    const report = runSetup(host, "apply", f.options);
+    expect(report.applied).toBe(true);
+    const file = report.actions[0]!.file;
+    const text = readTextBounded(file, 65536);
+    const saved = host === "codex" ? (Bun.TOML.parse(text) as { mcp_servers: { ares: unknown } }).mcp_servers.ares : JSON.parse(text).mcpServers.ares;
+    expect(saved).toEqual({ command: process.execPath, args: ["mcp"] });
+    expect(runSetup(host, "undo", f.options).applied).toBe(true);
+    expect(runSetup(host, "apply", { ...f.options, root: npm }).entry).toEqual({
+      command: "bun", args: ["--smol", join(npm, "bin", "ares.js"), "mcp"],
+    });
+  } finally { spy.mockRestore(); }
+});
+
+test("compiled setup refuses an executable linked from a suite installation even with an explicit npm root", () => {
+  const f = fixture(), executable = join(f.family, "suite", "pkgs", "ares", "9.0.0", "compiled", "ares");
+  fs.mkdirSync(dirname(executable), { recursive: true });
+  fs.writeFileSync(executable, "synthetic");
+  const link = join(f.home, "ares"), original = process.execPath;
+  fs.symlinkSync(executable, link);
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    process.execPath = link;
+    for (const options of [f.options, { ...f.options, root: root() }]) {
+      expect(runSetup("claude", "apply", options)).toMatchObject({
+        applied: false, actions: [{ change: "refused", code: "suite-managed" }],
+      });
+    }
+    expect(fs.existsSync(join(f.home, ".claude.json"))).toBe(false);
+  } finally { process.execPath = original; spy.mockRestore(); }
+});
+
+test("compiled console setup requires an npm root for registration but can undo both forms", () => {
+  const f = fixture(), npm = root(), options = { ...f.options, root: npm };
+  fs.mkdirSync(join(npm, "src", "ui"), { recursive: true });
+  fs.writeFileSync(join(npm, "src", "ui", "plugin.ts"), "export default {};");
+  const preview = runSetup("console", "dry-run", options);
+  const spy = spyOn(compiled, "compiledBuild").mockReturnValue(true);
+  try {
+    for (const mode of ["dry-run", "apply"] as const) {
+      expect(() => runSetup("console", mode, f.options)).toThrow("agent-console must import plugin.ts from disk; run ares setup console --apply --root ABS");
+      expect(fs.existsSync(f.family)).toBe(false);
+    }
+    expect(runSetup("console", "dry-run", options)).toEqual(preview);
+    expect(runSetup("console", "apply", options).applied).toBe(true);
+    expect(runSetup("console", "undo", options).applied).toBe(true);
+    expect(fs.existsSync(preview.actions[0]!.file)).toBe(false);
+    spy.mockReturnValue(false);
+    const previous = runSetup("console", "apply", f.options);
+    expect(previous.applied).toBe(true);
+    spy.mockReturnValue(true);
+    expect(runSetup("console", "undo", f.options).applied).toBe(true);
+    expect(fs.existsSync(previous.actions[0]!.file)).toBe(false);
+  } finally { spy.mockRestore(); }
 });
