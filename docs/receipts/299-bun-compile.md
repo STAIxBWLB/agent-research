@@ -66,7 +66,9 @@ per source-assumption item from #299:
 
 25% p50-wall gate per op and platform (owner decision 2026-12-19: reported
 here, does not block shipping; equivalence blocks). 15 timed runs per op and
-variant after 2 warm-ups, variants interleaved, cwd the fixture repository.
+variant after 2 warm-ups, variants interleaved; CLI cwd is the fixture root
+(so `status study` resolves the relative study path) and MCP cwd is the
+fixture repository with the study passed as an absolute path.
 Peak RSS is the maximum over the samples for CLI ops and the p50/p95 of the
 per-session high-water mark for MCP.
 

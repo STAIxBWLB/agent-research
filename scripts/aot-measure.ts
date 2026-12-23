@@ -108,7 +108,7 @@ function command(variant: Variant): string[] {
   return variant === "aot" ? [exe] : [BUN, "--smol", "--no-env-file", join(ROOT, "bin", "ares.js")];
 }
 
-interface Fixture { root: string; repo: string; bin: string; env: Record<string, string>; base: string; head: string }
+interface Fixture { root: string; repo: string; bin: string; env: Record<string, string>; base: string; head: string; studyId: string }
 
 // One fixture per variant, built identically, so the files a call writes can be compared after masking the root.
 function fixture(variant: Variant): Fixture {
@@ -126,7 +126,8 @@ function fixture(variant: Variant): Fixture {
   // The fixture study is created by the JIT entry so both variants start from identical files, then the
   // creation receipt's volatile timestamp is masked by `mask`. cwd is the study's parent.
   must([...command("jit"), "init", study, "--question", "Fixture question", "--mode", "survey", "--json"], stage, env);
-  return { root, repo, bin, env, base: "", head: "" };
+  const studyId = (JSON.parse(readTextBounded(join(study, "study.json"), 65_536, { noFollow: true })) as { id: string }).id;
+  return { root, repo, bin, env, base: "", head: "", studyId };
 }
 
 // Masking covers paths and times only: the fixture root, the stage, both entry paths, temp names, timestamps, durations.
@@ -188,7 +189,9 @@ function mask(text: string, fx: Fixture, variant: Variant): string {
     .split(ROOT).join("<ROOT>")
     .split(BUN).join("<BUN>")
     .split("/$bunfs/root").join("<ROOT>")
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, "<STUDYID>")
+    // Only this fixture's own study id is normalized; any other UUID is left
+    // untouched, so a variant reporting a different study's id still differs.
+    .split(fx.studyId).join("<STUDYID>")
     .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, "<TIME>")
     .replace(/ares-[a-z-]+-[A-Za-z0-9]{6}/g, "<TMPNAME>")
     .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>")
@@ -333,6 +336,12 @@ function highWaterMb(pid: number): number | undefined {
 }
 
 function peak(hwm: number | undefined, maxRss: bigint | number | undefined, variant: Variant): number {
+  // On Linux the parent's per-child maxRSS is the high-water mark of every child it has waited
+  // for, including the compiler, so an unreadable VmHWM must refuse the sample, not silently
+  // fall back to that number. Other platforms have no /proc and use the per-child figure.
+  if (platform() === "linux" && hwm === undefined) {
+    throw new Error(`no VmHWM reading for ares mcp (${variant}) on Linux; refusing the parent's maxRSS fallback`);
+  }
   const value = hwm ?? (maxRss === undefined ? undefined : maxRssMb(maxRss));
   if (value === undefined || !(value > 0)) throw new Error(`no peak RSS reading for ares mcp (${variant})`);
   return value;
@@ -384,7 +393,9 @@ async function runMcp(fx: Fixture, variant: Variant, families: boolean): Promise
   try {
   const ok = (answer: unknown, what: string) => {
     const message = answer as { error?: unknown; result?: { isError?: boolean } };
-    if (message.error !== undefined || message.result === undefined || message.result?.isError === true) throw new Error(`ares mcp (${variant}) failed ${what}`);
+    if (message.error !== undefined) throw new Error(`ares mcp (${variant}) answered ${what} with a protocol error: ${JSON.stringify(message.error)}; reproduce with --keep-stage on the fixture`);
+    if (message.result === undefined) throw new Error(`ares mcp (${variant}) answered ${what} without a result; reproduce with --keep-stage on the fixture`);
+    if (message.result.isError === true) throw new Error(`ares mcp (${variant}) refused ${what}; reproduce with --keep-stage on the fixture`);
     return answer;
   };
   // A refusal is the structured shape src/mcp.ts failureText returns: a result with isError, whose
@@ -644,7 +655,7 @@ lines.push(`### ${platform()} ${arch()}`, "",
   `- commit \`${commit}\` (agent-research ${pkg.version}), Bun ${bunVersion} for both variants, ${cpus().length} CPUs, kernel ${release()}`,
   `- JIT: \`bun --smol --no-env-file bin/ares.js\` (the shebang's command, plus --no-env-file); AOT: \`bun compile bin/ares.js\`, moved out of its build tree`,
   `- executable ${(exeBytes / 1e6).toFixed(1)} MB, built in ${(buildMs / 1000).toFixed(1)} s`,
-  `- ${RUNS} timed runs per op and variant after ${WARMUP} warm-ups, variants interleaved, cwd the fixture repository`, "",
+  `- ${RUNS} timed runs per op and variant after ${WARMUP} warm-ups, variants interleaved; CLI cwd is the fixture root (so \`status study\` resolves the relative study path), MCP cwd is the fixture repository with the study passed as an absolute path`, "",
   "| op | JIT p50 / p95 wall ms | AOT p50 / p95 wall ms | JIT p50 CPU ms | AOT p50 CPU ms | JIT peak RSS MiB | AOT peak RSS MiB | p50 wall change | >=25% lower |",
   "|---|---|---|---|---|---|---|---|---|");
 const gate: Record<string, boolean> = {};
