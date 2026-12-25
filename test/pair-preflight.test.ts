@@ -51,6 +51,9 @@ const manifest = (dir: string, arms = [["base", BASE], ["left", LEFT]], seeds = 
 function complete(dir: string, last: false | Options = {}): void {
   for (const seed of [1, 2]) { attempt(dir, BASE, seed); if (seed === 1 || last !== false) attempt(dir, LEFT, seed, seed === 2 && last ? last : {}); }
 }
+/** Every excluded attempt with its reasons, for comparison with investigate. */
+const exclusionsOf = (report: PairPreflight) => Object.fromEntries([...report.rows.flatMap(entry => entry.attempts), ...report.unplanned].filter(entry => entry.excluded.length).map(entry => [entry.id, entry.excluded]));
+const investigated = (dir: string) => Object.fromEntries(ops.investigateShow(dir).excluded.map(entry => [entry.id, entry.reasons]));
 const row = (report: PairPreflight, arm: string, seed: number) => report.rows.find(entry => entry.arm === arm && entry.case === `case-${seed}`)!;
 function files(dir: string): string[] {
   return readdirSync(dir, { recursive: true, encoding: "utf8" }).sort().map(file => {
@@ -111,9 +114,12 @@ test("a linked retry is one sample whose wall time and work are separate", async
   let report = auditPairs(dir, manifest(dir));
   expect(row(report, "left", 2)).toMatchObject({ counted: second, reasons: [], usage: { wallHours: 6, workHours: 2 } });
   expect(report.matched).toBe(true); expect(report.totals).toMatchObject({ plannedRows: 4, attempts: 5, retries: 1 });
-  attempt(dir, LEFT, 2, { retryOf: second });
+  const third = attempt(dir, LEFT, 2, { retryOf: second });
+  attempt(dir, STRAY, 1); const strayAgain = attempt(dir, STRAY, 1);
   report = auditPairs(dir, manifest(dir));
-  expect(row(report, "left", 2)).toMatchObject({ counted: second, reasons: ["duplicate-arm"] });
+  expect(row(report, "left", 2)).toMatchObject({ counted: second, reasons: ["duplicate-arm"], usage: { workHours: 3 } });
+  expect(exclusionsOf(report)).toEqual({ [third]: ["later-success"], [strayAgain]: ["later-success"] });
+  expect(exclusionsOf(report)).toEqual(investigated(dir)); expect(report.totals.excluded).toBe(2);
 });
 
 test("a finished chain with an unrecorded end stays eligible with unknown usage", async () => {
@@ -177,12 +183,11 @@ test("exclusions follow investigate: earlier selections, foreign protocols and u
   await ops.selection(dir, { ...costRule, minDelta: 2 }, ctx);
   complete(dir, false);
   const foreign = attempt(dir, LEFT, 2, { hash: "f".repeat(64) }), unattested = attempt(dir, LEFT, 2, { attested: false });
-  const report = auditPairs(dir, manifest(dir)), shown = ops.investigateShow(dir);
+  const report = auditPairs(dir, manifest(dir));
   expect(row(report, "left", 2).reasons).toEqual(["missing-arm"]); expect(row(report, "left", 1).reasons).toEqual([]);
-  const excluded = [...report.rows.flatMap(entry => entry.attempts), ...report.unplanned].filter(entry => entry.excluded.length);
-  expect(Object.fromEntries(excluded.map(entry => [entry.id, entry.excluded]))).toEqual(Object.fromEntries(shown.excluded.map(entry => [entry.id, entry.reasons])));
-  expect(excluded.find(entry => entry.id === foreign)?.excluded).toEqual(["other-protocol"]);
-  expect(excluded.find(entry => entry.id === unattested)?.excluded).toEqual(["attestation-required"]);
+  const excluded = exclusionsOf(report);
+  expect(excluded).toEqual(investigated(dir));
+  expect(excluded[foreign]).toEqual(["other-protocol"]); expect(excluded[unattested]).toEqual(["attestation-required"]);
   expect(report.totals).toMatchObject({ attempts: 9, excluded: 6 });
 });
 
@@ -197,11 +202,13 @@ test("several candidate commits share one baseline, and undeclared commits stay 
 test("a malformed manifest is refused with a recovery hint", async () => {
   const dir = await setup(), good = manifest(dir);
   const broken: [object, string][] = [
-    [{ ...good, v: 2 }, "unsupported version"], [{ ...good, extra: 1 }, "unknown field extra"], [{ ...good, sealBinding: "short" }, "sealBinding"],
-    [{ ...good, arms: good.arms.slice(0, 1) }, "2..64"], [{ ...good, cases: [] }, "1..1000"],
+    [{ ...good, v: 2 }, "unsupported version"], [{ ...good, extra: 1 }, "unknown field extra, remove it and use only v, protocolHash, sealBinding, arms, cases"], [{ ...good, sealBinding: "short" }, "sealBinding"],
+    [{ ...good, arms: good.arms.slice(0, 1) }, "arms: at least 2"], [{ ...good, cases: [] }, "cases: at least 1"],
+    [{ ...good, cases: [{ id: "one", seed: 1, commit: BASE }] }, "cases[0]: unknown field commit, remove it and use only id, seed"],
     [{ ...good, arms: [good.arms[0], { ...good.arms[0], id: "again" }] }, "arms.commit: duplicate"],
     [{ ...good, cases: [good.cases[0], { id: "again", seed: 1 }] }, "cases.seed: duplicate"],
     [{ ...good, arms: [{ id: "left", commit: LEFT }, { id: "right", commit: RIGHT }] }, "baseline commit is not a declared arm"],
   ];
   for (const [value, reason] of broken) expect(() => auditPairs(dir, value)).toThrow(reason);
+  for (const [value] of broken) expect(() => auditPairs(dir, value)).toThrow("correct the declared manifest before comparing arms");
 });

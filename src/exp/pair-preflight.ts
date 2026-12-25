@@ -1,4 +1,4 @@
-import { onlyKeys, plain } from "../study.ts";
+import { plain } from "../study.ts";
 import { budgetUsage, type Attempt, type AttemptStatus } from "./attempts.ts";
 import { admissionReasons, inputs, orderAttempts, type Exclusion, type InvestigationInputs } from "./investigate.ts";
 import { canonical } from "./protocol.ts";
@@ -27,7 +27,6 @@ export interface PairPreflight {
   totals: { plannedRows: number; attempts: number; byStatus: Record<AttemptStatus, number>; excluded: number; retries: number; reusedStages: number; usage: PairUsage };
 }
 
-const LIMITS = { arms: 64, cases: 1000 };
 function bad(reason: string): never {
   throw new Error(`pair manifest: ${reason}; correct the declared manifest before comparing arms`);
 }
@@ -39,11 +38,15 @@ function name(value: unknown, what: string): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(value)) bad(`${what}: use 1..64 letters, digits, dots, underscores or hyphens, starting with a letter or digit`);
   return value;
 }
+function known(value: Record<string, unknown>, fields: string[], what: string): void {
+  const extra = Object.keys(value).find(field => !fields.includes(field));
+  if (extra !== undefined) bad(`${what}unknown field ${extra}, remove it and use only ${fields.join(", ")}`);
+}
 function entries(value: unknown, what: "arms" | "cases", min: number, field: string): Record<string, unknown>[] {
-  if (!Array.isArray(value) || value.length < min || value.length > LIMITS[what]) bad(`${what}: ${min}..${LIMITS[what]} entries required`);
+  if (!Array.isArray(value) || value.length < min) bad(`${what}: at least ${min} required`);
   return value.map((entry, index) => {
     if (!plain(entry)) bad(`${what}[${index}]: object required`);
-    onlyKeys(entry, ["id", field], `pair manifest.${what}[${index}]`);
+    known(entry, ["id", field], `${what}[${index}]: `);
     return entry;
   });
 }
@@ -52,7 +55,7 @@ function unique(values: unknown[], what: string): void {
 }
 export function validatePairManifest(raw: unknown): PairManifest {
   if (!plain(raw)) bad("JSON object required");
-  onlyKeys(raw, ["v", "protocolHash", "sealBinding", "arms", "cases"], "pair manifest");
+  known(raw, ["v", "protocolHash", "sealBinding", "arms", "cases"], "");
   if (raw.v !== 1) bad("v: unsupported version, use 1");
   const arms = entries(raw.arms, "arms", 2, "commit").map((arm, i) => ({ id: name(arm.id, `arms[${i}].id`), commit: hex(arm.commit, `arms[${i}].commit`, 40) }));
   const cases = entries(raw.cases, "cases", 1, "seed").map((entry, i) => {
@@ -90,12 +93,21 @@ export function pairPreflight(input: InvestigationInputs, manifest: PairManifest
   if (!manifest.arms.some(arm => arm.commit === rule.baseline.commit)) bad("arms: the selection rule's baseline commit is not a declared arm");
   const { starts, ordered } = orderAttempts(input);
   const costMetric = rule.v === 2 && rule.cost ? protocol.metrics.find(entry => entry.name === rule.cost!.metric) : undefined;
-  const exclusions = new Map(ordered.map(attempt => [attempt.id, admissionReasons(input, attempt, starts.get(attempt.id))]));
+  const key = (commit: string, seed: number) => `${commit}:${seed}`;
+  // `eligible` still holds later successes, so a row can see its duplicate; `exclusions` names them as investigate does.
+  const exclusions = new Map<string, Exclusion[]>(), eligible = new Set<string>(), firstSuccess = new Set<string>();
+  for (const attempt of ordered) {
+    const reasons = admissionReasons(input, attempt, starts.get(attempt.id)), at = key(attempt.commit, attempt.seed);
+    if (!reasons.length) {
+      eligible.add(attempt.id);
+      if (attempt.status === "succeeded") { if (firstSuccess.has(at)) reasons.push("later-success"); else firstSuccess.add(at); }
+    }
+    exclusions.set(attempt.id, reasons);
+  }
   const describe = (attempt: Attempt): PairAttempt => ({
     id: attempt.id, commit: attempt.commit, seed: attempt.seed, status: attempt.status, ...(attempt.retryOf !== undefined ? { retryOf: attempt.retryOf } : {}),
     reusedStages: reusedStages(attempt), excluded: exclusions.get(attempt.id)!,
   });
-  const key = (commit: string, seed: number) => `${commit}:${seed}`;
   const unplanned = new Map<string, Attempt[]>();
   for (const attempt of ordered) {
     const at = key(attempt.commit, attempt.seed), group = unplanned.get(at);
@@ -108,7 +120,7 @@ export function pairPreflight(input: InvestigationInputs, manifest: PairManifest
       const at = key(arm.commit, entry.seed), recorded = unplanned.get(at) ?? [];
       unplanned.delete(at);
       const byId = new Map(recorded.map(attempt => [attempt.id, attempt]));
-      const admitted = recorded.filter(attempt => !exclusions.get(attempt.id)!.length);
+      const admitted = recorded.filter(attempt => eligible.has(attempt.id));
       const succeeded = admitted.filter(attempt => attempt.status === "succeeded"), counted = succeeded[0];
       const roots = admitted.map(attempt => chainRoot(attempt, byId));
       const value = counted ? observedMetric(counted, metric) ?? null : null;
