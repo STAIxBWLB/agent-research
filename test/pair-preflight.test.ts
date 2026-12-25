@@ -70,7 +70,7 @@ test("a complete pair set is matched, agrees with investigate and writes nothing
   expect(pairs).toEqual([1, 2].map(seed => ({
     seed, attempt: row(report, "left", seed).counted!, baselineAttempt: row(report, "base", seed).counted!, value: row(report, "left", seed).value!, baselineValue: row(report, "base", seed).value!,
   })));
-  expect(report.totals).toMatchObject({ plannedRows: 4, attempts: 4, excluded: 0, retries: 0, reusedStages: 0, usage: { wallHours: 1, workHours: 4, gpuHours: 0 } });
+  expect(report.totals).toMatchObject({ plannedRows: 4, attempts: 4, excluded: 0, retries: 0, reusedStages: 0, usage: { wallHours: 1, workHours: 4 } });
 });
 
 test("control: investigate still pairs across an edited task, and the preflight blocks that claim", async () => {
@@ -89,7 +89,7 @@ test("control: investigate still pairs across an edited task, and the preflight 
 test("missing, failed, cancelled and running arms stay visible and block their case", async () => {
   const dir = await setup(); complete(dir, false);
   let report = auditPairs(dir, manifest(dir));
-  expect(row(report, "left", 2)).toMatchObject({ attempts: [], counted: null, value: null, cost: null, reasons: ["missing-arm"], usage: { wallHours: null, workHours: null, gpuHours: null } });
+  expect(row(report, "left", 2)).toMatchObject({ attempts: [], counted: null, value: null, cost: null, reasons: ["missing-arm"], usage: { wallHours: null, workHours: null } });
   const cancelled = attempt(dir, LEFT, 2, { status: "cancelled" });
   report = auditPairs(dir, manifest(dir));
   expect(row(report, "left", 2)).toMatchObject({ counted: null, reasons: ["no-success"] });
@@ -122,11 +122,25 @@ test("a linked retry is one sample whose wall time and work are separate", async
   expect(exclusionsOf(report)).toEqual(investigated(dir)); expect(report.totals.excluded).toBe(2);
 });
 
+test("work is the recorded interval, whatever the budget charges for a late reconcile or a long run", async () => {
+  const dir = await setup(); complete(dir);
+  for (const maxConcurrentAttempts of [1, 2]) {
+    const input = inputs(dir);
+    for (const entry of input.attempts) {
+      // The evaluator stopped at 1 h; the record closed at 2.5 h, past the 2 h wall limit.
+      entry.executor = { ...entry.executor, maxConcurrentAttempts } as Attempt["executor"]; entry.endedAt = hour(2.5);
+      entry.stages = { evaluator: { containerId: "e".repeat(64), startedAt: hour(0), endedAt: hour(1), exitCode: 0, limits: protocol.limits } } as unknown as Attempt["stages"];
+    }
+    const report = pairPreflight(input, validatePairManifest(manifest(dir)));
+    expect(row(report, "left", 1).usage).toEqual({ wallHours: 2.5, workHours: 2.5 }); expect(report.totals.usage).toEqual({ wallHours: 2.5, workHours: 10 });
+  }
+});
+
 test("a finished chain with an unrecorded end stays eligible with unknown usage", async () => {
   const dir = await setup(); complete(dir, false);
   attempt(dir, LEFT, 2, { retryOf: attempt(dir, LEFT, 2, { status: "failed", hours: null }) });
   const report = auditPairs(dir, manifest(dir));
-  expect(row(report, "left", 2)).toMatchObject({ reasons: [], usage: { wallHours: null, workHours: null, gpuHours: null } });
+  expect(row(report, "left", 2)).toMatchObject({ reasons: [], usage: { wallHours: null, workHours: null } });
   expect(report.matched).toBe(true); expect(row(report, "left", 1).usage.workHours).toBe(1); expect(report.totals.usage.workHours).toBeNull();
 });
 
@@ -225,6 +239,9 @@ test("a malformed manifest is refused with a recovery hint", async () => {
     [{ ...good, cases: [good.cases[0], { id: "again", seed: 1 }] }, "cases.seed: duplicate"],
     [{ ...good, arms: [{ id: "left", commit: LEFT }, { id: "right", commit: RIGHT }] }, "baseline commit is not a declared arm"],
   ];
+  const seeded = (seed: number) => ({ ...good, cases: [{ id: "one", seed }] });
+  for (const seed of [-2_147_483_648, 2_147_483_647]) expect(validatePairManifest(seeded(seed)).cases[0]!.seed).toBe(seed);
+  for (const seed of [-2_147_483_649, 2_147_483_648, 1.5]) broken.push([seeded(seed), "cases[0].seed: integer from -2147483648 to 2147483647"]);
   for (const [value, reason] of broken) expect(() => auditPairs(dir, value)).toThrow(reason);
   for (const [value] of broken) expect(() => auditPairs(dir, value)).toThrow("correct the declared manifest before comparing arms");
 });

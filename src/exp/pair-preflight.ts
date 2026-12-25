@@ -1,5 +1,5 @@
 import { plain } from "../study.ts";
-import { budgetUsage, type Attempt, type AttemptStatus } from "./attempts.ts";
+import type { Attempt, AttemptStatus } from "./attempts.ts";
 import { admissionReasons, inputs, orderAttempts, type Exclusion, type InvestigationInputs } from "./investigate.ts";
 import { canonical } from "./protocol.ts";
 import { observedMetric } from "./selection.ts";
@@ -9,8 +9,8 @@ export interface PairManifest {
   arms: { id: string; commit: string }[]; cases: { id: string; seed: number }[];
 }
 export type RowReason = "missing-arm" | "no-success" | "unfinished" | "duplicate-arm" | "retry-unlinked" | "substituted-inputs" | "metric-missing" | "cost-missing";
-/** Hours, as in the protocol budget. Null means unknown, never zero. */
-export interface PairUsage { wallHours: number | null; workHours: number | null; gpuHours: number | null }
+/** Hours between recorded attempt starts and ends, not budget charges. Null means unknown, never zero. */
+export interface PairUsage { wallHours: number | null; workHours: number | null }
 export interface PairAttempt { id: string; commit: string; seed: number; status: AttemptStatus; retryOf?: string; reusedStages: number; excluded: Exclusion[] }
 export interface PairRow {
   case: string; arm: string; attempts: PairAttempt[]; counted: string | null; value: number | null;
@@ -61,8 +61,10 @@ export function validatePairManifest(raw: unknown): PairManifest {
   if (raw.v !== 1) bad("v: unsupported version, use 1");
   const arms = entries(raw.arms, "arms", 2, "commit").map((arm, i) => ({ id: name(arm.id, `arms[${i}].id`), commit: hex(arm.commit, `arms[${i}].commit`, 40) }));
   const cases = entries(raw.cases, "cases", 1, "seed").map((entry, i) => {
-    if (!Number.isSafeInteger(entry.seed)) bad(`cases[${i}].seed: integer required`);
-    return { id: name(entry.id, `cases[${i}].id`), seed: entry.seed as number };
+    const seed = entry.seed;
+    // The protocol's own seed range: no attempt can ever supply a case outside it.
+    if (typeof seed !== "number" || !Number.isInteger(seed) || seed < -2_147_483_648 || seed > 2_147_483_647) bad(`cases[${i}].seed: integer from -2147483648 to 2147483647 required`);
+    return { id: name(entry.id, `cases[${i}].id`), seed };
   });
   if (arms.length * cases.length > PAIR_ROWS) bad(`arms x cases: ${arms.length * cases.length} planned rows, at most ${PAIR_ROWS}; declare fewer arms or split the cases across manifests`);
   // Attempts carry a commit and a seed, so a repeated one would make two rows claim the same records.
@@ -71,14 +73,15 @@ export function validatePairManifest(raw: unknown): PairManifest {
   return { v: 1, protocolHash: hex(raw.protocolHash, "protocolHash", 64), sealBinding: hex(raw.sealBinding, "sealBinding", 64), arms, cases };
 }
 
+const sum = (values: number[]): number => values.reduce((total, value) => total + value, 0);
 function usage(attempts: Attempt[]): PairUsage {
-  if (!attempts.length || attempts.some(attempt => attempt.endedAt === undefined)) return { wallHours: null, workHours: null, gpuHours: null };
-  const work = budgetUsage(attempts);
-  const first = Math.min(...attempts.map(attempt => Date.parse(attempt.startedAt))), last = Math.max(...attempts.map(attempt => Date.parse(attempt.endedAt!)));
-  return { wallHours: Math.max(0, last - first) / 3_600_000, workHours: work.wallHours, gpuHours: work.gpuHours };
+  const spans = attempts.map(attempt => [Date.parse(attempt.startedAt), Date.parse(attempt.endedAt ?? "")] as const);
+  if (!spans.length || spans.some(([, end]) => !Number.isFinite(end))) return { wallHours: null, workHours: null };
+  const first = spans.reduce((least, [start]) => Math.min(least, start), Infinity), last = spans.reduce((most, [, end]) => Math.max(most, end), -Infinity);
+  // Not budgetUsage: it settles and caps charges by executor mode, so equal intervals could report different work.
+  return { wallHours: Math.max(0, last - first) / 3_600_000, workHours: sum(spans.map(([start, end]) => Math.max(0, end - start))) / 3_600_000 };
 }
 const reusedStages = (attempt: Attempt): number => attempt.pipeline?.completed.filter(stage => stage.reuse).length ?? 0;
-const sum = (values: number[]): number => values.reduce((total, value) => total + value, 0);
 /** The first attempt of a retry chain, or undefined when a parent is outside the row or the links loop. */
 function chainRoot(attempt: Attempt, row: ReadonlyMap<string, Attempt>): string | undefined {
   const seen = new Set<string>();
