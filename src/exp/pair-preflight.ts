@@ -1,4 +1,6 @@
-import { plain } from "../study.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { openStudy, plain, readLedgerBytes, StudyLockBusyError } from "../study.ts";
 import type { Attempt, AttemptStatus } from "./attempts.ts";
 import { admissionReasons, inputs, orderAttempts, type Exclusion, type InvestigationInputs } from "./investigate.ts";
 import { canonical } from "./protocol.ts";
@@ -46,7 +48,8 @@ function known(value: Record<string, unknown>, fields: string[], what: string): 
 }
 function entries(value: unknown, what: "arms" | "cases", min: number, field: string): Record<string, unknown>[] {
   if (!Array.isArray(value) || value.length < min) bad(`${what}: at least ${min} required`);
-  return value.map((entry, index) => {
+  // Not value.map: it skips the holes of a sparse array.
+  return Array.from(value as unknown[], (entry, index) => {
     if (!plain(entry)) bad(`${what}[${index}]: object required`);
     known(entry, ["id", field], `${what}[${index}]: `);
     return entry;
@@ -82,15 +85,21 @@ function usage(attempts: Attempt[]): PairUsage {
   return { wallHours: Math.max(0, last - first) / 3_600_000, workHours: sum(spans.map(([start, end]) => Math.max(0, end - start))) / 3_600_000 };
 }
 const reusedStages = (attempt: Attempt): number => attempt.pipeline?.completed.filter(stage => stage.reuse).length ?? 0;
-/** The first attempt of a retry chain, or undefined when a parent is outside the row or the links loop. */
-function chainRoot(attempt: Attempt, row: ReadonlyMap<string, Attempt>): string | undefined {
-  const seen = new Set<string>();
-  let current: Attempt | undefined = attempt;
-  while (current && !seen.has(current.id)) {
-    if (current.retryOf === undefined) return current.id;
-    seen.add(current.id); current = row.get(current.retryOf);
+/** First attempt of each retry chain, or undefined when a parent is outside the row or the links loop. Each link is followed once. */
+function chainRoots(row: ReadonlyMap<string, Attempt>): Map<string, string | undefined> {
+  const roots = new Map<string, string | undefined>();
+  for (const start of row.values()) {
+    const walked: string[] = [];
+    let current: Attempt | undefined = start;
+    while (current && !roots.has(current.id)) {
+      // Until the walk ends an attempt has no root, so a link back into it reads as a loop.
+      roots.set(current.id, current.retryOf === undefined ? current.id : undefined); walked.push(current.id);
+      if (current.retryOf !== undefined) current = row.get(current.retryOf);
+    }
+    const root = current && roots.get(current.id);
+    for (const id of walked) roots.set(id, root);
   }
-  return undefined;
+  return roots;
 }
 
 /** Account for every planned case and arm. It reports completeness; investigate still decides a winner. */
@@ -125,10 +134,10 @@ export function pairPreflight(input: InvestigationInputs, manifest: PairManifest
     for (const arm of manifest.arms) {
       const at = key(arm.commit, entry.seed), recorded = unplanned.get(at) ?? [];
       unplanned.delete(at);
-      const byId = new Map(recorded.map(attempt => [attempt.id, attempt]));
+      const chains = chainRoots(new Map(recorded.map(attempt => [attempt.id, attempt])));
       const admitted = recorded.filter(attempt => eligible.has(attempt.id));
       const succeeded = admitted.filter(attempt => attempt.status === "succeeded"), counted = succeeded[0];
-      const roots = admitted.map(attempt => chainRoot(attempt, byId));
+      const roots = admitted.map(attempt => chains.get(attempt.id));
       const value = counted ? observedMetric(counted, metric) ?? null : null;
       const cost = counted && costMetric ? observedMetric(counted, costMetric) ?? null : null;
       const reasons: RowReason[] = [];
@@ -162,7 +171,19 @@ export function pairPreflight(input: InvestigationInputs, manifest: PairManifest
     },
   };
 }
-/** Read-only: no lock, gate, attempt or file is created. */
-export function auditPairs(dir: string, raw: unknown): PairPreflight {
-  return pairPreflight(inputs(dir), validatePairManifest(raw));
+/** Every attempt write holds the lock and appends an event, so no lock and an unchanged ledger mean one consistent read. */
+function settledLedger(dir: string): Buffer {
+  if (existsSync(join(dir, ".ares.lock"))) throw new StudyLockBusyError("pair preflight: another ares command is writing the study; retry when it finishes (the next ares write clears a lock abandoned for 10 minutes)");
+  return readLedgerBytes(dir);
+}
+/** Read-only: no lock, gate, attempt or file is created. Refuses a read that overlaps a write; call it outside a study lock. */
+export function auditPairs(dirArg: string, raw: unknown): PairPreflight {
+  const manifest = validatePairManifest(raw), { dir } = openStudy(dirArg), before = settledLedger(dir);
+  let input: InvestigationInputs;
+  try { input = inputs(dir); }
+  finally {
+    // Also replaces an error that a half-written study caused.
+    if (!settledLedger(dir).equals(before)) throw new StudyLockBusyError("pair preflight: the ledger changed during the read; retry for a consistent report");
+  }
+  return pairPreflight(input, manifest);
 }

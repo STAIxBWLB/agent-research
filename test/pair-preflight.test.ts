@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ops from "../src/commands.ts";
+import * as attemptStore from "../src/exp/attempts.ts";
 import type { Attempt, AttemptStatus } from "../src/exp/attempts.ts";
 import { inputs } from "../src/exp/investigate.ts";
 import { PAIR_ROWS, auditPairs, pairPreflight, validatePairManifest, type PairPreflight } from "../src/exp/pair-preflight.ts";
@@ -160,6 +161,44 @@ test("a retry linked to another arm or seed, or to itself, is refused as unlinke
   expect(row(report, "left", 2).reasons).toEqual(["retry-unlinked"]);
 });
 
+test("a deep retry chain follows each link once and keeps one root", async () => {
+  const dir = await setup(), depth = 400; let reads = 0;
+  complete(dir); const full = inputs(dir), model = full.attempts.find(entry => entry.commit === LEFT && entry.seed === 2)!;
+  const start = full.events.find(event => event.type === "attempt.started" && event.data.id === model.id)!;
+  const id = (index: number) => `c${index.toString(16).padStart(15, "0")}`;
+  const chain = (first: string | undefined) => Array.from({ length: depth }, (_, index) => Object.defineProperty(
+    { ...model, id: id(index), status: index === depth - 1 ? "succeeded" : "failed" } as Attempt, "retryOf", { enumerable: true, get: () => { reads++; return index ? id(index - 1) : first; } }));
+  const report = (first: string | undefined) => pairPreflight({
+    ...full, attempts: [...full.attempts.filter(entry => entry !== model), ...chain(first)],
+    events: [...full.events, ...Array.from({ length: depth }, (_, index) => ({ ...start, data: { ...start.data, id: id(index) } }))],
+  }, validatePairManifest(manifest(dir)));
+  expect(row(report(undefined), "left", 2)).toMatchObject({ counted: id(depth - 1), reasons: [] });
+  expect(reads).toBeLessThan(depth * 10);
+  // A missing first parent and a link back into the chain both leave every attempt without a root.
+  for (const first of ["0".repeat(16), id(depth - 1)]) expect(row(report(first), "left", 2).reasons).toEqual(["retry-unlinked"]);
+});
+
+test("a write that overlaps the read is refused instead of reported as matched", async () => {
+  const dir = await setup(); complete(dir, false);
+  const original = attempt(dir, LEFT, 2, { status: "running", hours: null }), path = join(dir, "runs", "investigate", "attempts", `${original}.json`), lock = join(dir, ".ares.lock");
+  const real = attemptStore.listAttempts;
+  const during = (write: () => void) => {
+    // `inputs` has read the ledger by now, but no attempt file.
+    const spy = spyOn(attemptStore, "listAttempts").mockImplementationOnce((...args) => { write(); return real(...args); });
+    try { return auditPairs(dir, manifest(dir)); } finally { spy.mockRestore(); }
+  };
+  expect(() => during(() => {
+    attempt(dir, LEFT, 2, { status: "running", hours: null, retryOf: original });
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), status: "succeeded", endedAt: hour(1) }));
+    appendEvent(dir, actor, "attempt.succeeded", { id: original, run: "investigate" });
+  })).toThrow("the ledger changed during the read; retry");
+  expect(row(auditPairs(dir, manifest(dir)), "left", 2).reasons).toEqual(["unfinished"]);
+  // A writer caught between its file and its event has not changed the ledger yet.
+  expect(() => during(() => writeFileSync(lock, ""))).toThrow("another ares command is writing the study");
+  expect(() => auditPairs(dir, manifest(dir))).toThrow("another ares command is writing the study");
+  rmSync(lock); expect(auditPairs(dir, manifest(dir)).matched).toBe(false);
+});
+
 test("unknown cost blocks only a cost comparison and is never zero", async () => {
   const dir = await setup(); complete(dir, { tokens: null });
   const report = auditPairs(dir, manifest(dir));
@@ -242,6 +281,7 @@ test("a malformed manifest is refused with a recovery hint", async () => {
   const seeded = (seed: number) => ({ ...good, cases: [{ id: "one", seed }] });
   for (const seed of [-2_147_483_648, 2_147_483_647]) expect(validatePairManifest(seeded(seed)).cases[0]!.seed).toBe(seed);
   for (const seed of [-2_147_483_649, 2_147_483_648, 1.5]) broken.push([seeded(seed), "cases[0].seed: integer from -2147483648 to 2147483647"]);
+  const sparse = [...good.cases]; delete sparse[0]; broken.push([{ ...good, cases: sparse }, "cases[0]: object required"]);
   for (const [value, reason] of broken) expect(() => auditPairs(dir, value)).toThrow(reason);
   for (const [value] of broken) expect(() => auditPairs(dir, value)).toThrow("correct the declared manifest before comparing arms");
 });
