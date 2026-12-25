@@ -25,7 +25,7 @@ async function setup(rule: object = costRule) {
   writeFileSync(join(dir, "task", "task.md"), "synthetic"); writeFileSync(join(dir, "task", "evaluator", "run"), "synthetic");
   await ops.protocol(dir, protocol, ctx); await ops.selection(dir, rule, ctx); return dir;
 }
-interface Options { status?: AttemptStatus; score?: number | null; tokens?: number | null; retryOf?: string; startHour?: number; hours?: number | null; host?: string; hash?: string; attested?: false }
+interface Options { status?: AttemptStatus; score?: number | null; tokens?: number | null; retryOf?: string; startHour?: number; hours?: number | null; host?: string; hash?: string; attested?: false; sealed?: false }
 let serial = 0;
 const hour = (value: number) => new Date(Date.UTC(2030, 0, 1) + value * 3_600_000).toISOString();
 function attempt(dir: string, commit: string, seed: number, options: Options = {}): string {
@@ -33,7 +33,7 @@ function attempt(dir: string, commit: string, seed: number, options: Options = {
   const score = options.score === undefined ? (commit === BASE ? 10 : 20) : options.score, tokens = options.tokens === undefined ? 100 : options.tokens;
   const metric = (name: string, value: number | null) => value === null ? [] : [{ name, unit: name === "score" ? "points" : name, value, provenance: "ares-observed" }];
   const record = {
-    v: 1, id, studyId: openStudy(dir).study.id, run: "investigate", protocolHash: options.hash ?? protocolHash(p), sealBinding: designBinding(dir), commit, seed, label: "", ...(options.retryOf ? { retryOf: options.retryOf } : {}),
+    v: 1, id, studyId: openStudy(dir).study.id, run: "investigate", protocolHash: options.hash ?? protocolHash(p), ...(options.sealed === false ? {} : { sealBinding: designBinding(dir) }), commit, seed, label: "", ...(options.retryOf ? { retryOf: options.retryOf } : {}),
     status: options.status ?? "succeeded", stage: "evaluator", stages: {}, protocol: p,
     executor: { v: 1, kind: "ssh", host: options.host ?? "synthetic-one", workdir: "/synthetic", ...(options.attested === false ? { requireAttestation: true } : {}) },
     startedAt: hour(start), ...(hours === null ? {} : { endedAt: hour(start + hours) }), metrics: [...metric("score", score), ...metric("tokens", tokens)], outputs: [],
@@ -78,6 +78,7 @@ test("control: investigate still pairs across an edited task, and the preflight 
   const report = auditPairs(dir, declared);
   expect(report.matched).toBe(false); expect(row(report, "left", 2).reasons).toEqual(["substituted-inputs"]);
   expect(report.cases.map(entry => entry.eligible)).toEqual([true, false]);
+  expect(row(auditPairs(dir, { ...declared, protocolHash: "f".repeat(64) }), "base", 1).reasons).toEqual(["substituted-inputs"]);
   // A manifest re-declared after the edit does not launder the earlier attempts.
   expect(auditPairs(dir, manifest(dir)).cases.map(entry => entry.eligible)).toEqual([false, false]);
 });
@@ -113,6 +114,19 @@ test("a linked retry is one sample whose wall time and work are separate", async
   attempt(dir, LEFT, 2, { retryOf: second });
   report = auditPairs(dir, manifest(dir));
   expect(row(report, "left", 2)).toMatchObject({ counted: second, reasons: ["duplicate-arm"] });
+});
+
+test("a finished chain with an unrecorded end stays eligible with unknown usage", async () => {
+  const dir = await setup(); complete(dir, false);
+  attempt(dir, LEFT, 2, { retryOf: attempt(dir, LEFT, 2, { status: "failed", hours: null }) });
+  const report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ reasons: [], usage: { wallHours: null, workHours: null, gpuHours: null } });
+  expect(report.matched).toBe(true); expect(row(report, "left", 1).usage.workHours).toBe(1); expect(report.totals.usage.workHours).toBeNull();
+});
+
+test("an attempt recorded without a task seal cannot prove its inputs", async () => {
+  const dir = await setup(); complete(dir, false); attempt(dir, LEFT, 2, { sealed: false });
+  expect(row(auditPairs(dir, manifest(dir)), "left", 2).reasons).toEqual(["substituted-inputs"]);
 });
 
 test("a retry linked to another arm or seed, or to itself, is refused as unlinked", async () => {
