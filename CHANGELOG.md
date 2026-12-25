@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The library now exports `auditPairs(dir, manifest)`, a read-only completeness check for planned paired comparisons (#308). It accounts for every declared case and arm, treats a `retryOf` chain as one sample, and names why a pair cannot be compared: a missing or duplicate arm, changed task inputs, a missing metric or cost, or different executors. `ares investigate` output is unchanged.
+
 ## [0.11.0] - 2026-12-23
 
 - The npm CLI now requires Bun 1.5.0 or newer, up from 1.4.4. Upgrade Bun before upgrading the package. Older runtimes stop at startup (#298, #301).

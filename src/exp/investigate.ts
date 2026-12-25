@@ -12,7 +12,7 @@ import { readBoundCalibration } from "./calibrate.ts";
 
 export const INVESTIGATE_BYTES = 1_048_576;
 export type NoWinner = "no-baseline" | "baseline-seeds" | "no-candidate" | "below-margin" | "tie" | "constraints";
-type Exclusion = "other-protocol" | "before-selection" | "missing-start-event" | "undeclared-seed" | "later-success" | "reserved-seed" | "attestation-required";
+export type Exclusion = "other-protocol" | "before-selection" | "missing-start-event" | "undeclared-seed" | "later-success" | "reserved-seed" | "attestation-required";
 export interface Sample { seed: number; attempt: string; value: number }
 export interface CommitResult extends Omit<ConstraintResult, "reason"> {
   commit: string; idea?: string; attempts: Record<AttemptStatus, string[]>; perSeed: Sample[];
@@ -78,36 +78,47 @@ export function inputs(dirArg: string) {
   const reserved = readFinalSeeds(dir, protocol)?.seeds ?? [], reservedSha = finalSeedsHash(dir, protocol);
   return { dir, protocol, rule, ruleSha, events, cutoff, hash, metric, attempts, reserved, reservedSha };
 }
-export function calculate(input: InvestigationInputs, bootstrapSeed?: number): InvestigateResult {
-  const { rule, ruleSha, events, cutoff, hash, metric, attempts, protocol, reserved, reservedSha } = input;
-  if (bootstrapSeed !== undefined) validateBootstrapSeed(bootstrapSeed);
-  const withStats = bootstrapSeed !== undefined || (rule.v === 2 && rule.maxPValue !== undefined);
-  const ideas = foldIdeas(events), owners = new Map<string, string>();
-  // The journal enforces exactly one idea owner for any associated commit.
-  for (const idea of ideas) for (const commit of idea.commits) owners.set(commit, idea.id);
-  const starts = new Map<string, { index: number; event: LedgerEvent }>();
+type AttemptStart = { index: number; event: LedgerEvent };
+/** Ledger order of the run's attempts; shared so every report sees the same sequence. */
+export function orderAttempts({ events, attempts }: InvestigationInputs): { starts: Map<string, AttemptStart>; ordered: Attempt[] } {
+  const starts = new Map<string, AttemptStart>();
   events.forEach((event, index) => {
     if (event.type !== "attempt.started" || typeof event.data.id !== "string") return;
     if (starts.has(event.data.id)) bad(`attempt ${event.data.id}: duplicate attempt.started receipt`);
     starts.set(event.data.id, { index, event });
   });
   const ordered = [...attempts].sort((a, b) => (starts.get(a.id)?.index ?? -1) - (starts.get(b.id)?.index ?? -1) || a.id.localeCompare(b.id));
+  return { starts, ordered };
+}
+/** Why an attempt cannot count under the current protocol and selection; empty when admitted. */
+export function admissionReasons({ protocol, cutoff, hash, reserved }: InvestigationInputs, attempt: Attempt, start: AttemptStart | undefined): Exclusion[] {
+  const reasons: Exclusion[] = [];
+  if (attempt.protocolHash !== hash) reasons.push("other-protocol");
+  if (!start) reasons.push("missing-start-event");
+  else {
+    if (start.event.data.run !== attempt.run || start.event.data.commit !== attempt.commit || start.event.data.seed !== attempt.seed) bad(`attempt ${attempt.id}: start receipt identity disagrees with its record`);
+    if (start.index <= cutoff) reasons.push("before-selection");
+  }
+  if (!protocol.seeds.includes(attempt.seed)) reasons.push("undeclared-seed");
+  if (reserved.includes(attempt.seed)) reasons.push("reserved-seed");
+  if (!attemptEligible(attempt)) reasons.push("attestation-required");
+  return reasons;
+}
+export function calculate(input: InvestigationInputs, bootstrapSeed?: number): InvestigateResult {
+  const { rule, ruleSha, events, cutoff, hash, metric, attempts, protocol, reservedSha } = input;
+  if (bootstrapSeed !== undefined) validateBootstrapSeed(bootstrapSeed);
+  const withStats = bootstrapSeed !== undefined || (rule.v === 2 && rule.maxPValue !== undefined);
+  const ideas = foldIdeas(events), owners = new Map<string, string>();
+  // The journal enforces exactly one idea owner for any associated commit.
+  for (const idea of ideas) for (const commit of idea.commits) owners.set(commit, idea.id);
+  const { starts, ordered } = orderAttempts(input);
   const byStatus = { running: 0, succeeded: 0, failed: 0, cancelled: 0, unknown: 0 };
   const rows = new Map<string, CommitResult>([[rule.baseline.commit, empty(rule.baseline.commit)]]);
   const excluded: InvestigateResult["excluded"] = [];
   for (const attempt of ordered) {
     const row = rows.get(attempt.commit) ?? empty(attempt.commit); rows.set(row.commit, row);
     byStatus[attempt.status]++; row.attempts[attempt.status].push(attempt.id);
-    const reasons: Exclusion[] = [], start = starts.get(attempt.id);
-    if (attempt.protocolHash !== hash) reasons.push("other-protocol");
-    if (!start) reasons.push("missing-start-event");
-    else {
-      if (start.event.data.run !== attempt.run || start.event.data.commit !== attempt.commit || start.event.data.seed !== attempt.seed) bad(`attempt ${attempt.id}: start receipt identity disagrees with its record`);
-      if (start.index <= cutoff) reasons.push("before-selection");
-    }
-    if (!protocol.seeds.includes(attempt.seed)) reasons.push("undeclared-seed");
-    if (reserved.includes(attempt.seed)) reasons.push("reserved-seed");
-    if (!attemptEligible(attempt)) reasons.push("attestation-required");
+    const reasons = admissionReasons(input, attempt, starts.get(attempt.id));
     if (!reasons.length && attempt.status === "succeeded") {
       if (row.perSeed.some(s => s.seed === attempt.seed)) reasons.push("later-success");
       else row.perSeed.push({ seed: attempt.seed, attempt: attempt.id, value: metricValue(attempt, metric) });
