@@ -1,0 +1,193 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import * as ops from "../src/commands.ts";
+import type { Attempt, AttemptStatus } from "../src/exp/attempts.ts";
+import { inputs } from "../src/exp/investigate.ts";
+import { auditPairs, pairPreflight, validatePairManifest, type PairPreflight } from "../src/exp/pair-preflight.ts";
+import { designBinding, protocolHash, readProtocol } from "../src/exp/protocol.ts";
+import { appendEvent, openStudy } from "../src/study.ts";
+import { fakeHttp, tempDir } from "./helpers.ts";
+
+const actor = { kind: "person" as const }, ctx = { actor, http: fakeHttp([]).http };
+const BASE = "a".repeat(40), LEFT = "b".repeat(40), RIGHT = "c".repeat(40), STRAY = "d".repeat(40);
+const protocol = {
+  v: 1, method: "synthetic", candidate: { image: `fixture@sha256:${"a".repeat(64)}`, command: ["candidate"] }, evaluator: { image: `fixture@sha256:${"b".repeat(64)}`, command: ["evaluator"] },
+  metrics: [{ name: "score", unit: "points", direction: "max" }, { name: "tokens", unit: "tokens", direction: "min" }], seeds: [1, 2, 3],
+  limits: { cpus: 1, memoryMb: 64, pidsLimit: 32, wallSeconds: 7200, gpus: 0 }, network: "none", budget: { maxAttempts: 100, maxWallHours: 100, maxGpuHours: 0 },
+};
+const costRule = { v: 2, run: "investigate", metric: "score", baseline: { commit: BASE }, minSeeds: 2, minDelta: 1, cost: { metric: "tokens", free: 1, perUnit: 1 } };
+const plainRule = { v: 1, run: "investigate", metric: "score", baseline: { commit: BASE }, minSeeds: 2, minDelta: 1 };
+
+async function setup(rule: object = costRule) {
+  const dir = tempDir(); ops.init(dir, { question: "synthetic", mode: "experiment" }, ctx);
+  mkdirSync(join(dir, "task", "evaluator"), { recursive: true });
+  writeFileSync(join(dir, "task", "task.md"), "synthetic"); writeFileSync(join(dir, "task", "evaluator", "run"), "synthetic");
+  await ops.protocol(dir, protocol, ctx); await ops.selection(dir, rule, ctx); return dir;
+}
+interface Options { status?: AttemptStatus; score?: number | null; tokens?: number | null; retryOf?: string; startHour?: number; hours?: number | null; host?: string; hash?: string; attested?: false }
+let serial = 0;
+const hour = (value: number) => new Date(Date.UTC(2030, 0, 1) + value * 3_600_000).toISOString();
+function attempt(dir: string, commit: string, seed: number, options: Options = {}): string {
+  const id = (++serial).toString(16).padStart(16, "0"), p = readProtocol(dir)!, start = options.startHour ?? 0, hours = options.hours === undefined ? 1 : options.hours;
+  const score = options.score === undefined ? (commit === BASE ? 10 : 20) : options.score, tokens = options.tokens === undefined ? 100 : options.tokens;
+  const metric = (name: string, value: number | null) => value === null ? [] : [{ name, unit: name === "score" ? "points" : name, value, provenance: "ares-observed" }];
+  const record = {
+    v: 1, id, studyId: openStudy(dir).study.id, run: "investigate", protocolHash: options.hash ?? protocolHash(p), sealBinding: designBinding(dir), commit, seed, label: "", ...(options.retryOf ? { retryOf: options.retryOf } : {}),
+    status: options.status ?? "succeeded", stage: "evaluator", stages: {}, protocol: p,
+    executor: { v: 1, kind: "ssh", host: options.host ?? "synthetic-one", workdir: "/synthetic", ...(options.attested === false ? { requireAttestation: true } : {}) },
+    startedAt: hour(start), ...(hours === null ? {} : { endedAt: hour(start + hours) }), metrics: [...metric("score", score), ...metric("tokens", tokens)], outputs: [],
+  };
+  const folder = join(dir, "runs", "investigate", "attempts"); mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `${id}.json`), JSON.stringify(record));
+  appendEvent(dir, actor, "attempt.started", { id, run: "investigate", commit, seed, treeId: "d".repeat(40) });
+  return id;
+}
+const manifest = (dir: string, arms = [["base", BASE], ["left", LEFT]], seeds = [1, 2]) => ({
+  v: 1, protocolHash: protocolHash(readProtocol(dir)!), sealBinding: designBinding(dir)!,
+  arms: arms.map(([id, commit]) => ({ id, commit })), cases: seeds.map(seed => ({ id: `case-${seed}`, seed })),
+});
+/** Two complete cases, except where a test records case 2 of the left arm itself. */
+function complete(dir: string, last: false | Options = {}): void {
+  for (const seed of [1, 2]) { attempt(dir, BASE, seed); if (seed === 1 || last !== false) attempt(dir, LEFT, seed, seed === 2 && last ? last : {}); }
+}
+const row = (report: PairPreflight, arm: string, seed: number) => report.rows.find(entry => entry.arm === arm && entry.case === `case-${seed}`)!;
+function files(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, encoding: "utf8" }).sort().map(file => {
+    const stat = statSync(join(dir, file)); return stat.isFile() ? `${file} ${stat.mtimeMs} ${readFileSync(join(dir, file), "base64")}` : file;
+  });
+}
+
+test("a complete pair set is matched, agrees with investigate and writes nothing", async () => {
+  const dir = await setup(); complete(dir);
+  const before = files(dir), report = auditPairs(dir, manifest(dir));
+  expect(files(dir)).toEqual(before);
+  expect(report.matched).toBe(true); expect(report.cases.map(entry => entry.reasons)).toEqual([[], []]);
+  const pairs = ops.investigateShow(dir).candidates[0]!.pairs;
+  expect(pairs).toEqual([1, 2].map(seed => ({
+    seed, attempt: row(report, "left", seed).counted!, baselineAttempt: row(report, "base", seed).counted!, value: row(report, "left", seed).value!, baselineValue: row(report, "base", seed).value!,
+  })));
+  expect(report.totals).toMatchObject({ plannedRows: 4, attempts: 4, excluded: 0, retries: 0, reusedStages: 0, usage: { wallHours: 1, workHours: 4, gpuHours: 0 } });
+});
+
+test("control: investigate still pairs across an edited task, and the preflight blocks that claim", async () => {
+  const dir = await setup(), declared = manifest(dir); complete(dir, false);
+  writeFileSync(join(dir, "task", "task.md"), "edited after the first attempts");
+  attempt(dir, LEFT, 2);
+  expect(ops.investigateShow(dir).winner?.commit).toBe(LEFT);
+  const report = auditPairs(dir, declared);
+  expect(report.matched).toBe(false); expect(row(report, "left", 2).reasons).toEqual(["substituted-inputs"]);
+  expect(report.cases.map(entry => entry.eligible)).toEqual([true, false]);
+  // A manifest re-declared after the edit does not launder the earlier attempts.
+  expect(auditPairs(dir, manifest(dir)).cases.map(entry => entry.eligible)).toEqual([false, false]);
+});
+
+test("missing, failed, cancelled and running arms stay visible and block their case", async () => {
+  const dir = await setup(); complete(dir, false);
+  let report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ attempts: [], counted: null, value: null, cost: null, reasons: ["missing-arm"], usage: { wallHours: null, workHours: null, gpuHours: null } });
+  const cancelled = attempt(dir, LEFT, 2, { status: "cancelled" });
+  report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ counted: null, reasons: ["no-success"] });
+  attempt(dir, LEFT, 2, { status: "running", hours: null, retryOf: cancelled });
+  report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ reasons: ["no-success", "unfinished"], usage: { wallHours: null, workHours: null } });
+  expect(report.totals).toMatchObject({ byStatus: { succeeded: 3, cancelled: 1, running: 1 }, retries: 1, usage: { wallHours: null, workHours: null } });
+});
+
+test("an unlinked second attempt is a duplicate arm even when it failed", async () => {
+  for (const status of ["succeeded", "failed"] as const) {
+    const dir = await setup(); complete(dir); attempt(dir, LEFT, 2, { status });
+    const report = auditPairs(dir, manifest(dir));
+    expect(row(report, "left", 2).reasons).toEqual(["duplicate-arm"]); expect(report.matched).toBe(false);
+  }
+});
+
+test("a linked retry is one sample whose wall time and work are separate", async () => {
+  const dir = await setup(); complete(dir, false);
+  const first = attempt(dir, LEFT, 2, { status: "failed", startHour: 0, hours: 1 });
+  const second = attempt(dir, LEFT, 2, { retryOf: first, startHour: 5, hours: 1 });
+  let report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ counted: second, reasons: [], usage: { wallHours: 6, workHours: 2 } });
+  expect(report.matched).toBe(true); expect(report.totals).toMatchObject({ plannedRows: 4, attempts: 5, retries: 1 });
+  attempt(dir, LEFT, 2, { retryOf: second });
+  report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ counted: second, reasons: ["duplicate-arm"] });
+});
+
+test("a retry linked to another arm or seed, or to itself, is refused as unlinked", async () => {
+  const dir = await setup(); complete(dir, false);
+  attempt(dir, LEFT, 2, { retryOf: attempt(dir, LEFT, 3, { status: "failed" }) });
+  let report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2).reasons).toEqual(["retry-unlinked"]); expect(report.unplanned.map(entry => entry.seed)).toEqual([3]);
+  const loop = await setup(); complete(loop, false);
+  attempt(loop, LEFT, 2, { retryOf: (serial + 1).toString(16).padStart(16, "0") });
+  report = auditPairs(loop, manifest(loop));
+  expect(row(report, "left", 2).reasons).toEqual(["retry-unlinked"]);
+});
+
+test("unknown cost blocks only a cost comparison and is never zero", async () => {
+  const dir = await setup(); complete(dir, { tokens: null });
+  const report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ cost: null, value: 20, reasons: ["cost-missing"] }); expect(report.matched).toBe(false);
+  const free = await setup(plainRule); complete(free, { tokens: null });
+  const uncosted = auditPairs(free, manifest(free));
+  expect(uncosted.matched).toBe(true); expect(row(uncosted, "left", 2)).not.toHaveProperty("cost");
+});
+
+test("a missing primary metric is reported where investigate refuses", async () => {
+  const dir = await setup(); complete(dir, { score: null });
+  expect(() => ops.investigateShow(dir)).toThrow("primary metric missing");
+  expect(row(auditPairs(dir, manifest(dir)), "left", 2)).toMatchObject({ value: null, reasons: ["metric-missing"] });
+});
+
+test("reused stages are counted apart from attempts, retries and eligibility", async () => {
+  const dir = await setup(); complete(dir);
+  const input = inputs(dir), target = input.attempts.find(entry => entry.commit === LEFT && entry.seed === 2)!;
+  // Only the receipts matter here; test/stage-reuse covers how a real pipeline writes them.
+  target.pipeline = { completed: [{ name: "prepare", reuse: {} }, { name: "train" }] } as unknown as NonNullable<Attempt["pipeline"]>;
+  target.pipeline.completed.forEach(stage => { stage.record = { startedAt: hour(0), endedAt: hour(1), limits: protocol.limits } as typeof stage.record; });
+  const report = pairPreflight(input, validatePairManifest(manifest(dir)));
+  expect(row(report, "left", 2)).toMatchObject({ reusedStages: 1, reasons: [] }); expect(row(report, "left", 1).reusedStages).toBe(0);
+  expect(report.totals).toMatchObject({ attempts: 4, retries: 0, reusedStages: 1 }); expect(report.matched).toBe(true);
+});
+
+test("arms on different executors differ in runtime", async () => {
+  const dir = await setup(); complete(dir, { host: "synthetic-two" });
+  const report = auditPairs(dir, manifest(dir));
+  expect(report.cases).toEqual([{ id: "case-1", seed: 1, eligible: true, reasons: [] }, { id: "case-2", seed: 2, eligible: false, reasons: ["runtime-differs"] }]);
+});
+
+test("exclusions follow investigate: earlier selections, foreign protocols and unattested runs do not count", async () => {
+  const dir = await setup(); complete(dir);
+  await ops.selection(dir, { ...costRule, minDelta: 2 }, ctx);
+  complete(dir, false);
+  const foreign = attempt(dir, LEFT, 2, { hash: "f".repeat(64) }), unattested = attempt(dir, LEFT, 2, { attested: false });
+  const report = auditPairs(dir, manifest(dir)), shown = ops.investigateShow(dir);
+  expect(row(report, "left", 2).reasons).toEqual(["missing-arm"]); expect(row(report, "left", 1).reasons).toEqual([]);
+  const excluded = [...report.rows.flatMap(entry => entry.attempts), ...report.unplanned].filter(entry => entry.excluded.length);
+  expect(Object.fromEntries(excluded.map(entry => [entry.id, entry.excluded]))).toEqual(Object.fromEntries(shown.excluded.map(entry => [entry.id, entry.reasons])));
+  expect(excluded.find(entry => entry.id === foreign)?.excluded).toEqual(["other-protocol"]);
+  expect(excluded.find(entry => entry.id === unattested)?.excluded).toEqual(["attestation-required"]);
+  expect(report.totals).toMatchObject({ attempts: 9, excluded: 6 });
+});
+
+test("several candidate commits share one baseline, and undeclared commits stay in the totals", async () => {
+  const dir = await setup(); complete(dir); for (const seed of [1, 2]) attempt(dir, RIGHT, seed);
+  const stray = attempt(dir, STRAY, 1);
+  const report = auditPairs(dir, manifest(dir, [["base", BASE], ["left", LEFT], ["right", RIGHT]]));
+  expect(report.matched).toBe(true); expect(report.rows).toHaveLength(6);
+  expect(report.unplanned.map(entry => entry.id)).toEqual([stray]); expect(report.totals.attempts).toBe(7);
+});
+
+test("a malformed manifest is refused with a recovery hint", async () => {
+  const dir = await setup(), good = manifest(dir);
+  const broken: [object, string][] = [
+    [{ ...good, v: 2 }, "unsupported version"], [{ ...good, extra: 1 }, "unknown field extra"], [{ ...good, sealBinding: "short" }, "sealBinding"],
+    [{ ...good, arms: good.arms.slice(0, 1) }, "2..64"], [{ ...good, cases: [] }, "1..1000"],
+    [{ ...good, arms: [good.arms[0], { ...good.arms[0], id: "again" }] }, "arms.commit: duplicate"],
+    [{ ...good, cases: [good.cases[0], { id: "again", seed: 1 }] }, "cases.seed: duplicate"],
+    [{ ...good, arms: [{ id: "left", commit: LEFT }, { id: "right", commit: RIGHT }] }, "baseline commit is not a declared arm"],
+  ];
+  for (const [value, reason] of broken) expect(() => auditPairs(dir, value)).toThrow(reason);
+});

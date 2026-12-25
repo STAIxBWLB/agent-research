@@ -354,6 +354,8 @@ Selection v2 can set `maxPValue` in (0, 1]. A candidate that otherwise qualifies
 
 The default bootstrap seed comes from the selection digest. Pass `--bootstrap-seed N` to investigate show, investigate close or final close to use an explicit uint32 (MCP `bootstrapSeed`). Default close receipts keep their existing format when the selection has no cutoff. A close with an explicit seed or cutoff stores the statistics with its receipt.
 
+Before claiming a paired result, library callers can check that every planned pair is complete with `auditPairs(dir, manifest)`. It has no CLI command or MCP tool. The manifest is `{ v: 1, protocolHash, sealBinding, arms: [{ id, commit }], cases: [{ id, seed }] }`, declared before the runs; one arm must carry the rule's baseline commit. The report has a row per case and arm with every recorded attempt, and `matched` is true only when every case is eligible. A `retryOf` chain is one sample. Attempts recorded against a different task seal, second unlinked attempts, missing metrics or costs, and arms on different executors block their case. Parent wall time and summed work are separate, in hours, and `null` when an attempt has no recorded end. It writes nothing and does not choose a winner.
+
 Close refuses while any attempt in the selected run is running, including excluded attempts. It writes `runs/<run>/investigate.json` and `investigate.closed` together. The timestamp-free result includes rule/input hashes, baseline/candidate rows, paired values and means, exclusions, totals and a winner or `null` with its reason. Closing unchanged inputs writes nothing. Show/close starts no attempt, Docker process or hub; the tests use synthetic offline records.
 
 ### Idea journal
