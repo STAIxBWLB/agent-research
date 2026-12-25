@@ -145,6 +145,18 @@ test("a finished chain with an unrecorded end stays eligible with unknown usage"
   expect(report.matched).toBe(true); expect(row(report, "left", 1).usage.workHours).toBe(1); expect(report.totals.usage.workHours).toBeNull();
 });
 
+test("an end before its start is unknown usage, and equal times are zero", async () => {
+  const dir = await setup(); complete(dir);
+  const usageAt = (end: number) => {
+    const input = inputs(dir);
+    for (const entry of input.attempts) if (entry.commit === LEFT) { entry.startedAt = hour(1); entry.endedAt = hour(end); }
+    const report = pairPreflight(input, validatePairManifest(manifest(dir)));
+    expect(report.matched).toBe(true); return [row(report, "left", 1).usage, report.totals.usage];
+  };
+  expect(usageAt(0)).toEqual([{ wallHours: null, workHours: null }, { wallHours: null, workHours: null }]);
+  expect(usageAt(1)).toEqual([{ wallHours: 0, workHours: 0 }, { wallHours: 1, workHours: 2 }]);
+});
+
 test("an attempt recorded without a task seal cannot prove its inputs", async () => {
   const dir = await setup(); complete(dir, false); attempt(dir, LEFT, 2, { sealed: false });
   expect(row(auditPairs(dir, manifest(dir)), "left", 2).reasons).toEqual(["substituted-inputs"]);
@@ -245,6 +257,8 @@ test("planned rows are bounded before any row is built", async () => {
   const plan = (arms: number) => manifest(dir, Array.from({ length: arms }, (_, i) => [`arm-${i}`, i.toString(16).padStart(40, "0")]), seeds);
   expect(validatePairManifest(plan(PAIR_ROWS / 1000)).arms).toHaveLength(100);
   expect(() => auditPairs(dir, plan(PAIR_ROWS / 1000 + 1))).toThrow("101000 planned rows, at most 100000; declare fewer arms or split the cases across manifests");
+  // Holes would be refused as entries, so this message shows the size is checked before any entry is read.
+  expect(() => auditPairs(dir, { ...manifest(dir), cases: new Array(1_000_000) })).toThrow("2000000 planned rows");
 });
 
 test("exclusions follow investigate: earlier selections, foreign protocols and unattested runs do not count", async () => {

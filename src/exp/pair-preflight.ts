@@ -46,10 +46,13 @@ function known(value: Record<string, unknown>, fields: string[], what: string): 
   const extra = Object.keys(value).find(field => !fields.includes(field));
   if (extra !== undefined) bad(`${what}unknown field ${extra}, remove it and use only ${fields.join(", ")}`);
 }
-function entries(value: unknown, what: "arms" | "cases", min: number, field: string): Record<string, unknown>[] {
+function list(value: unknown, what: "arms" | "cases", min: number): unknown[] {
   if (!Array.isArray(value) || value.length < min) bad(`${what}: at least ${min} required`);
+  return value as unknown[];
+}
+function entries(value: unknown[], what: "arms" | "cases", field: string): Record<string, unknown>[] {
   // Not value.map: it skips the holes of a sparse array.
-  return Array.from(value as unknown[], (entry, index) => {
+  return Array.from(value, (entry, index) => {
     if (!plain(entry)) bad(`${what}[${index}]: object required`);
     known(entry, ["id", field], `${what}[${index}]: `);
     return entry;
@@ -62,14 +65,16 @@ export function validatePairManifest(raw: unknown): PairManifest {
   if (!plain(raw)) bad("JSON object required");
   known(raw, ["v", "protocolHash", "sealBinding", "arms", "cases"], "");
   if (raw.v !== 1) bad("v: unsupported version, use 1");
-  const arms = entries(raw.arms, "arms", 2, "commit").map((arm, i) => ({ id: name(arm.id, `arms[${i}].id`), commit: hex(arm.commit, `arms[${i}].commit`, 40) }));
-  const cases = entries(raw.cases, "cases", 1, "seed").map((entry, i) => {
+  const rawArms = list(raw.arms, "arms", 2), rawCases = list(raw.cases, "cases", 1), rows = rawArms.length * rawCases.length;
+  // Before entries() copies either list, so an oversized plan costs two length reads.
+  if (rows > PAIR_ROWS) bad(`arms x cases: ${rows} planned rows, at most ${PAIR_ROWS}; declare fewer arms or split the cases across manifests`);
+  const arms = entries(rawArms, "arms", "commit").map((arm, i) => ({ id: name(arm.id, `arms[${i}].id`), commit: hex(arm.commit, `arms[${i}].commit`, 40) }));
+  const cases = entries(rawCases, "cases", "seed").map((entry, i) => {
     const seed = entry.seed;
     // The protocol's own seed range: no attempt can ever supply a case outside it.
     if (typeof seed !== "number" || !Number.isInteger(seed) || seed < -2_147_483_648 || seed > 2_147_483_647) bad(`cases[${i}].seed: integer from -2147483648 to 2147483647 required`);
     return { id: name(entry.id, `cases[${i}].id`), seed };
   });
-  if (arms.length * cases.length > PAIR_ROWS) bad(`arms x cases: ${arms.length * cases.length} planned rows, at most ${PAIR_ROWS}; declare fewer arms or split the cases across manifests`);
   // Attempts carry a commit and a seed, so a repeated one would make two rows claim the same records.
   unique(arms.map(arm => arm.id), "arms.id"); unique(arms.map(arm => arm.commit), "arms.commit");
   unique(cases.map(entry => entry.id), "cases.id"); unique(cases.map(entry => entry.seed), "cases.seed");
@@ -79,10 +84,11 @@ export function validatePairManifest(raw: unknown): PairManifest {
 const sum = (values: number[]): number => values.reduce((total, value) => total + value, 0);
 function usage(attempts: Attempt[]): PairUsage {
   const spans = attempts.map(attempt => [Date.parse(attempt.startedAt), Date.parse(attempt.endedAt ?? "")] as const);
-  if (!spans.length || spans.some(([, end]) => !Number.isFinite(end))) return { wallHours: null, workHours: null };
+  // A clock set back during a run can record an end before its start: that interval is unknown, not zero.
+  if (!spans.length || spans.some(([start, end]) => !(end >= start))) return { wallHours: null, workHours: null };
   const first = spans.reduce((least, [start]) => Math.min(least, start), Infinity), last = spans.reduce((most, [, end]) => Math.max(most, end), -Infinity);
   // Not budgetUsage: it settles and caps charges by executor mode, so equal intervals could report different work.
-  return { wallHours: Math.max(0, last - first) / 3_600_000, workHours: sum(spans.map(([start, end]) => Math.max(0, end - start))) / 3_600_000 };
+  return { wallHours: (last - first) / 3_600_000, workHours: sum(spans.map(([start, end]) => end - start)) / 3_600_000 };
 }
 const reusedStages = (attempt: Attempt): number => attempt.pipeline?.completed.filter(stage => stage.reuse).length ?? 0;
 /** First attempt of each retry chain, or undefined when a parent is outside the row or the links loop. Each link is followed once. */
