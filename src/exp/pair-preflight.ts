@@ -27,6 +27,8 @@ export interface PairPreflight {
   totals: { plannedRows: number; attempts: number; byStatus: Record<AttemptStatus, number>; excluded: number; retries: number; reusedStages: number; usage: PairUsage };
 }
 
+/** Every planned row is allocated even with no attempt. 100 arms at a protocol's 1000-seed maximum stay within tens of megabytes. */
+export const PAIR_ROWS = 100_000;
 function bad(reason: string): never {
   throw new Error(`pair manifest: ${reason}; correct the declared manifest before comparing arms`);
 }
@@ -62,6 +64,7 @@ export function validatePairManifest(raw: unknown): PairManifest {
     if (!Number.isSafeInteger(entry.seed)) bad(`cases[${i}].seed: integer required`);
     return { id: name(entry.id, `cases[${i}].id`), seed: entry.seed as number };
   });
+  if (arms.length * cases.length > PAIR_ROWS) bad(`arms x cases: ${arms.length * cases.length} planned rows, at most ${PAIR_ROWS}; declare fewer arms or split the cases across manifests`);
   // Attempts carry a commit and a seed, so a repeated one would make two rows claim the same records.
   unique(arms.map(arm => arm.id), "arms.id"); unique(arms.map(arm => arm.commit), "arms.commit");
   unique(cases.map(entry => entry.id), "cases.id"); unique(cases.map(entry => entry.seed), "cases.seed");
@@ -134,7 +137,8 @@ export function pairPreflight(input: InvestigationInputs, manifest: PairManifest
       if (admitted.some(attempt => attempt.protocolHash !== manifest.protocolHash || attempt.sealBinding !== manifest.sealBinding)) reasons.push("substituted-inputs");
       if (counted && value === null) reasons.push("metric-missing");
       if (counted && costMetric && cost === null) reasons.push("cost-missing");
-      if (counted) runtimes.add(canonical(counted.executor));
+      // A failed try on another executor still adds to this row's work, so it counts here too.
+      for (const attempt of admitted) runtimes.add(canonical(attempt.executor));
       for (const reason of reasons) caseReasons.add(reason);
       rows.push({
         case: entry.id, arm: arm.id, attempts: recorded.map(describe), counted: counted?.id ?? null, value, ...(costMetric ? { cost } : {}),

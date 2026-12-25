@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as ops from "../src/commands.ts";
 import type { Attempt, AttemptStatus } from "../src/exp/attempts.ts";
 import { inputs } from "../src/exp/investigate.ts";
-import { auditPairs, pairPreflight, validatePairManifest, type PairPreflight } from "../src/exp/pair-preflight.ts";
+import { PAIR_ROWS, auditPairs, pairPreflight, validatePairManifest, type PairPreflight } from "../src/exp/pair-preflight.ts";
 import { designBinding, protocolHash, readProtocol } from "../src/exp/protocol.ts";
 import { appendEvent, openStudy } from "../src/study.ts";
 import { fakeHttp, tempDir } from "./helpers.ts";
@@ -176,6 +176,22 @@ test("arms on different executors differ in runtime", async () => {
   const dir = await setup(); complete(dir, { host: "synthetic-two" });
   const report = auditPairs(dir, manifest(dir));
   expect(report.cases).toEqual([{ id: "case-1", seed: 1, eligible: true, reasons: [] }, { id: "case-2", seed: 2, eligible: false, reasons: ["runtime-differs"] }]);
+});
+
+test("a retry on another executor differs in runtime even when the counted successes agree", async () => {
+  const dir = await setup(); complete(dir, false);
+  const failed = attempt(dir, LEFT, 2, { status: "failed", host: "synthetic-two" });
+  attempt(dir, LEFT, 2, { retryOf: failed, startHour: 1 });
+  const report = auditPairs(dir, manifest(dir));
+  expect(row(report, "left", 2)).toMatchObject({ reasons: [], usage: { workHours: 2 } });
+  expect(report.cases[1]).toMatchObject({ eligible: false, reasons: ["runtime-differs"] }); expect(report.matched).toBe(false);
+});
+
+test("planned rows are bounded before any row is built", async () => {
+  const dir = await setup(), seeds = Array.from({ length: 1000 }, (_, i) => i);
+  const plan = (arms: number) => manifest(dir, Array.from({ length: arms }, (_, i) => [`arm-${i}`, i.toString(16).padStart(40, "0")]), seeds);
+  expect(validatePairManifest(plan(PAIR_ROWS / 1000)).arms).toHaveLength(100);
+  expect(() => auditPairs(dir, plan(PAIR_ROWS / 1000 + 1))).toThrow("101000 planned rows, at most 100000; declare fewer arms or split the cases across manifests");
 });
 
 test("exclusions follow investigate: earlier selections, foreign protocols and unattested runs do not count", async () => {
