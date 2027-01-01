@@ -7,7 +7,7 @@ import { parseKci } from "../src/lit/sources.ts";
 import { readLedger } from "../src/study.ts";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { fakeHttp, tempDir, type Route } from "./helpers.ts";
+import { fakeHttp, ok, tempDir, type Route } from "./helpers.ts";
 
 const KCI = "https://open.kci.go.kr/";
 const KEY = "synthetic-kci-key-000";
@@ -76,9 +76,9 @@ test("a missing KCI_API_KEY refuses, names the variable, and records nothing; al
 });
 
 test("an MCP session passes KCI_API_KEY to the source and refuses before any request without it", async () => {
-  const { dir } = await study([], {}), requested: string[] = [];
+  const { dir } = await study([], {}), { fetchImpl, requested } = fakeHttp([[KCI, ok(kciXml([withDoi]))]]);
   // No injected Http: the server must build its client from the filtered session environment.
-  const fetched = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: unknown) => { requested.push(String(input)); return new Response(kciXml([withDoi])); }, { preconnect() {} }));
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(fetchImpl as unknown as typeof fetch);
   try {
     const server = createSessionMcp(), search = { study: dir, query: "q", source: "kci" };
     const context = (env: NodeJS.ProcessEnv) => ({ sessionId: "synthetic-session", cwd: dir, env: { HOME: dir, ...env } });
@@ -86,8 +86,8 @@ test("an MCP session passes KCI_API_KEY to the source and refuses before any req
     expect(requested).toHaveLength(0);
     const result = JSON.stringify(await server.handlers.ares_lit_search!(search, context({ KCI_API_KEY: KEY })));
     expect(requested).toHaveLength(1);
-    expect(requested[0]).toStartWith(KCI);
-    expect(new URL(requested[0]!).searchParams.get("key")).toBe(KEY);
+    expect(requested[0]!.url).toStartWith(KCI);
+    expect(new URL(requested[0]!.url).searchParams.get("key")).toBe(KEY);
     for (const text of [result, studyText(dir)]) expect(text).not.toContain(KEY);
   } finally { fetched.mockRestore(); }
   expect(ops.manifest().mcp.env).toContain("KCI_API_KEY");
