@@ -221,9 +221,9 @@ const NEXT: Readonly<Record<string, string[]>> = {
 function watchPerRun(report: Report, value: unknown): void {
   if (!value) return;
   const perRun = record(value);
-  report.section("Records per run").table(["Query", "Per source", "Maximum", "Sources"], array(perRun.queries).map(record).map(row =>
+  report.section("Records requested per run").table(["Query", "Per source", "Maximum", "Sources"], array(perRun.queries).map(record).map(row =>
     [text(row.id), text(row.limitPerSource), text(row.maxRecords) || "unknown", row.sources ? array(row.sources).join(", ") : "set by the scope"]), 3);
-  report.kv([["Maximum per run", perRun.maxRecords === null ? "unknown, scope.json is missing or unreadable" : `${text(perRun.maxRecords)} records`]]);
+  report.kv([["Maximum per run", perRun.maxRecords === null ? "unknown, scope.json is missing or unreadable; set it with ares scope <dir> --file PATH or restore the file" : `${text(perRun.maxRecords)} records`]]);
 }
 
 function renderView(report: Report, command: string, result: unknown, context: OutputContext) {

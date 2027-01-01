@@ -131,7 +131,7 @@ test("watch set and watch show text states the maximum per query and per run", a
   for (const shown of [await text("watch", "set", dir, "--file", file), await text("watch", "show", dir)]) {
     expect(shown).toMatch(/every +12 +36 +openalex, s2, arxiv/);
     expect(shown).toMatch(/inherited +4 +unknown +set by the scope/);
-    expect(shown).toMatch(/Maximum per run: +unknown, scope\.json is missing or unreadable/);
+    expect(shown.replace(/\s+/g, " ")).toMatch(/Maximum per run: unknown, scope\.json is missing or unreadable; set it with ares scope <dir> --file PATH or restore the file/);
   }
   await ops.scope(dir, { question: "Synthetic search", defaultSources: ["arxiv"] }, ctx);
   for (const shown of [await text("watch", "set", dir, "--file", file), await text("watch", "show", dir)]) {
@@ -141,7 +141,7 @@ test("watch set and watch show text states the maximum per query and per run", a
 });
 
 test("help and MCP descriptions call the search limit per source", async () => {
-  expect((await run(["lit", "search", "--help"])).text).toMatch(/--limit .*per source/);
+  expect((await run(["lit", "search", "--help"])).text).toMatch(/--limit .*Request 1 to 50 records per source/);
   const tools = createAresMcp({}, fakeHttp([]).http).tools;
   const schema = (name: string) => JSON.stringify(tools.find(tool => tool.name === name)!.inputSchema);
   for (const name of ["ares_lit_search", "ares_watch_set"]) expect(schema(name)).toContain("per source");
