@@ -16,7 +16,7 @@
 
 - **CLI** All 112 command names from published 0.11.0 remain and their usage forms still apply. `watch show` adds the optional `--limit 1..500`. Scripts that relied on an empty `lit search --source`, `lit list --status`, `init --mode` or `init --autonomy` must omit the option instead. Scripts that test for exit 1 on a refused option value must accept 2 for the options listed above.
 - **MCP tools** All 107 tool names and `readOnly` values are unchanged. `ares_watch_show` adds the optional `limit` input, and it and `ares_watch_set` add `perRun` to their results. A host that keeps its own copy of `mcp.env` must refresh it after the upgrade and reconnect to pass `KCI_API_KEY`.
-- **Study and ledger formats** Study v2 and ledger event v1 are unchanged. The candidate read 0.11.0 survey and experiment studies and ledgers without rewriting them. Version 0.11.0 read a candidate study and its card passages, and both versions read each other's harness rounds without changing stored bytes.
+- **Study and ledger formats** Study v2 and ledger event v1 are unchanged. The candidate read 0.11.0 survey and experiment studies and ledgers without rewriting them. In 0.11.0, `status` and `lit list` ran on a candidate study whose card has passages, and both versions read each other's harness rounds. Neither changed stored bytes.
 
 ## [0.11.0] - 2026-12-23
 
