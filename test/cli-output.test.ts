@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { ROLE_SGR, cellWidth, paint } from "@staix/cli-output";
@@ -39,6 +40,28 @@ test("status color and ASCII policy, stable JSON bytes and pipe width", () => {
   for (const line of narrow.stdout.split("\n")) expect(cellWidth(line)).toBeLessThanOrEqual(80);
   expect(invoke(["gate", "list", dir]).stdout).toContain("ares Gate list");
   expect(invoke(["autonomy", "show", dir]).stdout).toContain("ares Autonomy show");
+});
+
+test("an option value outside its set or range is a usage error in text and JSON", () => {
+  const dir = join(tempDir(), "study"); expect(invoke(["init", dir, "--question", "Synthetic question"]).code).toBe(0);
+  const search = ["lit", "search", dir, "query"], cases: [string[], string][] = [
+    [[...search, "--source", ""], "--source: openalex, s2, arxiv, kci or all"], [[...search, "--source", "unknown"], "--source: openalex, s2, arxiv, kci or all"],
+    [[...search, "--intent", "unknown"], "--intent: unknown query intent"], [[...search, "--limit", "51"], "--limit: 1..50"], [[...search, "--year-from", "999"], "--year-from: year 1000..2100"],
+    [[...search, "--source", "kci", "--limit", "51"], "--limit: 1..50"], [[...search, "--source", "kci", "--year-from", "999"], "--year-from: year 1000..2100"],
+    [["lit", "list", dir, "--status", ""], "--status: new, included or excluded"], [["lit", "list", dir, "--status", "unknown"], "--status: new, included or excluded"], [["lit", "list", dir, "--limit", "501"], "--limit: 1..500"],
+    [["watch", "show", dir, "--limit", "0"], "--limit: 1..500"], [["watch", "show", dir, "--limit", "501"], "--limit: 1..500"],
+  ];
+  // The same refusal without a study: option values are checked before it is opened.
+  const missing = join(tempDir(), "missing");
+  for (const [args, message] of cases) for (const extra of [[], ["--json"], null]) {
+    const refused = invoke(extra ? [...args, ...extra] : args.map(arg => arg === dir ? missing : arg));
+    expect(refused).toMatchObject({ code: 2, stdout: "" });
+    expect(refused.stderr).toContain(message); expect(refused.stderr).toContain("\nUsage: ares ");
+  }
+  const noScope = invoke(search); expect(noScope.code).toBe(1); expect(noScope.stderr).not.toContain("Usage: ares ");
+  mkdirSync(join(dir, "literature"), { recursive: true }); writeFileSync(join(dir, "literature", "watch.json"), '{"v":2}\n');
+  expect(invoke(["watch", "show", dir, "--limit", "501"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--limit: 1..500") });
+  expect(invoke(["watch", "show", dir])).toMatchObject({ code: 1, stderr: expect.stringContaining("unsupported version") });
 });
 
 test("usage and operational failures stay on stderr and preserve the next step", () => {

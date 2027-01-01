@@ -47,7 +47,7 @@ import { existsSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
 import { readScope, scopeSubquestions, scopeHash, selectedSources, setScope, taggedSubquestions } from "./scope.ts";
-import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, isDocumentGate, sha256, withLock, readPlanOwner, StudyLockBusyError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
+import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, isDocumentGate, sha256, withLock, readPlanOwner, StudyLockBusyError, OptionValueError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
 import { arxivIdFromDoi, candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
@@ -321,18 +321,23 @@ export async function gateDecide(dirArg: string, gate: string, decision: "approv
   });
 }
 
+function checkSearchOptions(options: { source?: string; limit?: number; yearFrom?: number; intent?: string }) {
+  const intent = options.intent === undefined ? undefined : validateIntent(options.intent);
+  const source = options.source;
+  if (source !== undefined && source !== "all" && source !== "kci" && !SOURCES.includes(source as SourceName)) throw new OptionValueError("--source: openalex, s2, arxiv, kci or all");
+  const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new OptionValueError("--limit: 1..50");
+  if (options.yearFrom !== undefined && (!Number.isSafeInteger(options.yearFrom) || options.yearFrom < 1000 || options.yearFrom > 2100)) throw new OptionValueError("--year-from: year 1000..2100");
+  return { intent, source, limit };
+}
 export async function search(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx) {
+  checkSearchOptions(options); // before the study is read, so a bad option is always a usage error
   const { dir } = openStudy(dirArg); return withLock(dir, () => searchLocked(dir, query, options, ctx));
 }
 async function searchLocked(dirArg: string, query: string, options: { source?: string; limit?: number; yearFrom?: number; intent?: string }, ctx: Ctx, retryRateLimits = true) {
   const { dir, study } = openStudy(dirArg), q = boundedText(query, "query", 500);
-  const intent = options.intent === undefined ? undefined : validateIntent(options.intent);
-  const source = options.source;
-  if (source !== undefined && source !== "all" && source !== "kci" && !SOURCES.includes(source as SourceName)) throw new Error("--source: openalex, s2, arxiv, kci or all");
+  const { intent, source, limit } = checkSearchOptions(options);
   if (source === "kci" && !ctx.http.env.KCI_API_KEY?.trim()) throw new Error(`--source kci: ${KCI_KEY_HELP}`);
-  const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("--limit: 1..50");
-  if (options.yearFrom !== undefined && (!Number.isSafeInteger(options.yearFrom) || options.yearFrom < 1000 || options.yearFrom > 2100)) throw new Error("--year-from: year 1000..2100");
   const sc = readScope(dir);
   if (!sc) throw new Error("gate scope: no scope yet (run ares scope)");
   const yearFrom = options.yearFrom ?? sc.yearFrom;
@@ -419,10 +424,14 @@ export function flow(dir: string, format: "json" | "markdown" = "json", by?: "sq
   if (by === "sq" && format === "markdown") throw new Error("lit flow: --by sq cannot be combined with --markdown; use --json or the human view");
   return by === "sq" ? litFlowBySq(dir) : format === "markdown" ? flowMarkdownView(dir) : litFlow(dir);
 }
+function checkListLimit(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new OptionValueError("--limit: 1..500");
+  return limit;
+}
 export function list(dirArg: string, options: { status?: string; limit?: number }) {
-  const { dir } = openStudy(dirArg), limit = options.limit ?? 50;
-  if (options.status !== undefined && !["new", "included", "excluded"].includes(options.status)) throw new Error("--status: new, included or excluded");
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error("--limit: 1..500");
+  const limit = checkListLimit(options.limit ?? 50);
+  if (options.status !== undefined && !["new", "included", "excluded"].includes(options.status)) throw new OptionValueError("--status: new, included or excluded");
+  const { dir } = openStudy(dirArg);
   const all = loadCandidates(dir).filter(c => !options.status || c.status === options.status);
   const verified = referenceEligibility(readLedger(dir));
   const questions = all.some(c => c.sq?.length) ? scopeSubquestions(readScope(dir)) : [];
@@ -990,9 +999,12 @@ export function watchRunDetached(dirArg: string, ctx: Ctx, track?: (completion: 
   track?.(completion, () => terminate());
   return admission;
 }
-export function watchShow(dirArg: string) {
+/** `limit` bounds only the listed new candidates; their total, the config, runs and perRun are always complete. */
+export function watchShow(dirArg: string, options: { limit?: number } = {}) {
+  const limit = checkListLimit(options.limit ?? 500);
+  // Runs before candidates: a pass finishing between the two reads must not show a run without its additions.
   const { dir } = openStudy(dirArg), shown = showWatch(dir);
-  return { ...shown, perRun: shown.config && watchPerRun(shown.config, watchScope(dir)), newCandidates: list(dir, { status: "new", limit: 500 }) };
+  return { ...shown, perRun: shown.config && watchPerRun(shown.config, watchScope(dir)), newCandidates: list(dir, { status: "new", limit }) };
 }
 
 function consoleHome(env: NodeJS.ProcessEnv): string {

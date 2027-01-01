@@ -36,6 +36,15 @@ test("scope source precedence and unkeyed Semantic Scholar warnings match CLI an
   expect((await ops.scope(keyed.dir, scope, keyed.ctx)).warnings).toBeUndefined();
 });
 
+test("an empty --source is refused like any unknown source, and omitting it uses the scope defaults", async () => {
+  const { dir, ctx, fake } = await study(searchRoutes());
+  await ops.scope(dir, { question: "Synthetic search", defaultSources: ["openalex"] }, ctx);
+  const search = (...args: string[]) => run(["lit", "search", dir, "query", ...args, "--json"], {}, { http: fake.http }), before = readLedger(dir);
+  for (const source of ["unknown", ""]) await expect(search("--source", source)).rejects.toThrow("--source: openalex, s2, arxiv, kci or all");
+  expect(fake.requested).toEqual([]); expect(readLedger(dir)).toEqual(before);
+  expect(JSON.parse((await search()).text).sources).toMatchObject([{ source: "openalex" }]);
+});
+
 test("429 retries honor bounded Retry-After and reports skipped yield with successful siblings", async () => {
   const routes: [string, Route][] = searchRoutes({ status: 429, headers: { "retry-after": "2" } });
   const { dir, ctx, fake, waits } = await study(routes);

@@ -10,7 +10,7 @@ import { validateCalibrationOptions, type CalibrationOptions } from "./exp/calib
 import { createHttp, type Http } from "./http.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { validateExecutionReference } from "./provenance.ts";
-import { detectActor, openStudy, readTextBounded, releaseStudyLocksForExit } from "./study.ts";
+import { detectActor, openStudy, OptionValueError, readTextBounded, releaseStudyLocksForExit } from "./study.ts";
 
 const INPUT_BYTES = 65_536;
 export interface Io extends ops.ExperimentRuntime { readStdin?: () => Promise<string>; writeStderr?: (line: string) => void; http?: Http; signal?: AbortSignal }
@@ -178,7 +178,11 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 1); const output = await ops.watchRun(positional[0]!, ctx);
       result = output; if (!output.ok) code = 1; break;
     }
-    case "watch show": count(spec, positional, 1); result = ops.watchShow(positional[0]!); break;
+    case "watch show": {
+      count(spec, positional, 1);
+      const limit = integer(flags["--limit"], "--limit");
+      result = ops.watchShow(positional[0]!, limit !== undefined ? { limit } : {}); break;
+    }
     case "setup": {
       count(spec, positional, 1);
       if (flags["--apply"] && flags["--undo"]) throw new UsageError("setup: --apply and --undo conflict; choose one or omit both for preview");
@@ -454,7 +458,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit search": {
       count(spec, positional, 2);
       const limit = integer(flags["--limit"], "--limit"), yearFrom = integer(flags["--year-from"], "--year-from");
-      const out = await ops.search(positional[0]!, positional[1]!, { ...(str("--source") ? { source: str("--source")! } : {}), ...(limit !== undefined ? { limit } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(str("--intent") !== undefined ? { intent: str("--intent")! } : {}) }, ctx);
+      const out = await ops.search(positional[0]!, positional[1]!, { ...(str("--source") !== undefined ? { source: str("--source")! } : {}), ...(limit !== undefined ? { limit } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(str("--intent") !== undefined ? { intent: str("--intent")! } : {}) }, ctx);
       if (!out.sources.some(s => s.ok)) code = 1;
       result = out;
       break;
@@ -473,7 +477,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit list": {
       count(spec, positional, 1);
       const limit = integer(flags["--limit"], "--limit");
-      result = ops.list(positional[0]!, { ...(str("--status") ? { status: str("--status")! } : {}), ...(limit !== undefined ? { limit } : {}) });
+      result = ops.list(positional[0]!, { ...(str("--status") !== undefined ? { status: str("--status")! } : {}), ...(limit !== undefined ? { limit } : {}) });
       break;
     }
     case "lit screen": {
@@ -668,7 +672,7 @@ export async function main(args: string[]): Promise<number> {
     const tty = Boolean(process.stderr.isTTY);
     const columns = streamWidth(tty, process.stderr.columns, env);
     const color = colorFor(cli.options, tty, env) === true;
-    const usage = error instanceof UsageError || error instanceof GpuLeaseError;
+    const usage = error instanceof UsageError || error instanceof OptionValueError || error instanceof GpuLeaseError;
     let message = error instanceof Error ? error.message : "operation failed";
     if (message.startsWith("usage: ares ")) message = `${cli.spec?.name ?? "command"}: missing or invalid arguments`;
     const diagnostic = renderError(fillMessage(message, cli.context?.values ?? {}), tty, color, outputAscii(cli.options, env), Math.min(columns ?? 80, 80));

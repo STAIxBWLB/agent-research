@@ -7,7 +7,7 @@ import { run } from "../src/cli.ts";
 import { ARES_TOOLS, createAresMcp } from "../src/mcp-tools.ts";
 import { HttpError } from "../src/http.ts";
 import { serveMcp, validArguments } from "../src/mcp.ts";
-import { loadCandidates } from "../src/lit/candidates.ts";
+import { loadCandidates, saveCandidates } from "../src/lit/candidates.ts";
 import { watchPath, type WatchConfig, type WatchRun } from "../src/lit/watch.ts";
 import { readLedger, sha256 } from "../src/study.ts";
 import { deferred, fakeHttp, unwrapShellContinuations, fakeRunner, ok, status, tempDir, type Route } from "./helpers.ts";
@@ -78,6 +78,31 @@ test("watch config, no-op and read-only show have CLI/MCP parity", async () => {
   expect(await call(f.server, "ares_watch_show", { study: f.dir })).toEqual(JSON.parse((await run(["watch", "show", f.dir, "--json"], f.env, f.io)).text));
   expect(journal(f.dir)).toEqual(before); expect(readFileSync(watchPath(f.dir))).toEqual(bytes); expect(f.http.requested).toEqual([]); expect(f.runner.requests).toEqual([]);
   expect(existsSync(join(f.dir, ".ares.lock"))).toBe(false);
+});
+
+test("watch show takes a candidate limit, so an MCP client can recover from an oversized result", async () => {
+  const f = await fixture(); await call(f.server, "ares_watch_set", { study: f.dir, watch }); await finishedRun(f.server, f.dir);
+  const long = (length: number) => "\u6f22".repeat(length);
+  saveCandidates(f.dir, [...loadCandidates(f.dir), ...Array.from({ length: 501 }, (_, index) => ({ id: `title:synthetic-${index}`, title: `${index} ${long(400)}`, authors: [], venue: long(500), abstract: long(2000), sources: ["openalex"], addedAt: "2026-01-01T00:00:00.000Z", status: "new" as const }))]);
+  const shown = async (...args: string[]) => await run(["watch", "show", f.dir, ...args, "--json"], f.env, f.io);
+  const full = ops.watchShow(f.dir); expect(full.newCandidates.total).toBe(502); expect(full.newCandidates.candidates).toHaveLength(500);
+  expect(JSON.parse((await shown()).text)).toEqual(full); expect(ops.watchShow(f.dir, { limit: 500 })).toEqual(full);
+
+  const input = new PassThrough(), output = new PassThrough(), chunks: string[] = []; output.on("data", chunk => chunks.push(String(chunk)));
+  const done = serveMcp({ tools: f.server.tools, handlers: f.server.handlers, input, output });
+  const show = (id: number, args: Record<string, unknown>) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "ares_watch_show", arguments: { study: f.dir, ...args } } });
+  for (const frame of [{ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "synthetic", version: "1" } } },
+    { jsonrpc: "2.0", method: "notifications/initialized" }, show(1, {}), show(2, { limit: 1 }), show(3, { limit: 0 }), show(4, { limit: 501 })]) input.write(JSON.stringify(frame) + "\n");
+  input.end(); await done;
+  const replies = chunks.join("").split("\n").filter(Boolean).map(line => JSON.parse(line)), reply = (id: number) => replies.find(row => row.id === id);
+  expect(reply(1).result.isError).toBe(true);
+  expect(JSON.parse(reply(1).result.content[0].text).issues).toMatchObject([{ code: "LIMIT", message: expect.stringContaining("lower the list limit") }]);
+  const small = JSON.parse(reply(2).result.content[0].text);
+  expect(small).toEqual({ ...full, newCandidates: { total: 502, candidates: full.newCandidates.candidates.slice(0, 1) } });
+  expect(small.runs).toHaveLength(1); expect(small.perRun.maxRecords).toBe(40);
+  expect(JSON.parse((await shown("--limit", "1")).text)).toEqual(small);
+  for (const id of [3, 4]) expect(reply(id).error.code).toBe(-32602);
+  for (const limit of ["0", "501"]) await expect(shown("--limit", limit)).rejects.toThrow("--limit: 1..500");
 });
 
 test("survey and experiment watch runs share results, record each query and never screen", async () => {
