@@ -990,9 +990,10 @@ export function watchRunDetached(dirArg: string, ctx: Ctx, track?: (completion: 
   track?.(completion, () => terminate());
   return admission;
 }
-export function watchShow(dirArg: string) {
+/** `limit` bounds only the listed new candidates; their total, the config, runs and perRun are always complete. */
+export function watchShow(dirArg: string, options: { limit?: number } = {}) {
   const { dir } = openStudy(dirArg), shown = showWatch(dir);
-  return { ...shown, perRun: shown.config && watchPerRun(shown.config, watchScope(dir)), newCandidates: list(dir, { status: "new", limit: 500 }) };
+  return { ...shown, perRun: shown.config && watchPerRun(shown.config, watchScope(dir)), newCandidates: list(dir, { status: "new", limit: options.limit ?? 500 }) };
 }
 
 function consoleHome(env: NodeJS.ProcessEnv): string {

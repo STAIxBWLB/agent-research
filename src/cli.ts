@@ -178,7 +178,11 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 1); const output = await ops.watchRun(positional[0]!, ctx);
       result = output; if (!output.ok) code = 1; break;
     }
-    case "watch show": count(spec, positional, 1); result = ops.watchShow(positional[0]!); break;
+    case "watch show": {
+      count(spec, positional, 1);
+      const limit = integer(flags["--limit"], "--limit");
+      result = ops.watchShow(positional[0]!, limit !== undefined ? { limit } : {}); break;
+    }
     case "setup": {
       count(spec, positional, 1);
       if (flags["--apply"] && flags["--undo"]) throw new UsageError("setup: --apply and --undo conflict; choose one or omit both for preview");
@@ -454,7 +458,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit search": {
       count(spec, positional, 2);
       const limit = integer(flags["--limit"], "--limit"), yearFrom = integer(flags["--year-from"], "--year-from");
-      const out = await ops.search(positional[0]!, positional[1]!, { ...(str("--source") ? { source: str("--source")! } : {}), ...(limit !== undefined ? { limit } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(str("--intent") !== undefined ? { intent: str("--intent")! } : {}) }, ctx);
+      const out = await ops.search(positional[0]!, positional[1]!, { ...(str("--source") !== undefined ? { source: str("--source")! } : {}), ...(limit !== undefined ? { limit } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(str("--intent") !== undefined ? { intent: str("--intent")! } : {}) }, ctx);
       if (!out.sources.some(s => s.ok)) code = 1;
       result = out;
       break;

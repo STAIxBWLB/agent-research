@@ -162,7 +162,7 @@ A query's `limit` is per source, as in `lit search`: each selected source is ask
 
 MCP `ares_watch_run` is always detached: after validating config, scope and query years under the study lock, it returns `{started:true,configSha256}`. This acknowledges admission, not completion. The same MCP process runs the finite pass while remaining responsive to ping and tool listing; no separate background daemon is spawned. Use `ares_watch_show` to inspect the eventual `watch.ran` outcome, including `ok:false` if every source failed. A second start while the study is locked refuses; wait for the recorded outcome before starting another pass.
 
-Watch never includes, excludes or verifies candidates, and never approves the screen gate. New records remain `new`; existing screening states survive merges. Inspect `watch show`, then screen and verify through the normal literature workflow. Show is read-only, with current config/rubric, the `perRun` maximum, the ten most recent runs, and a bounded list of still-new candidates. The `watch.run` plan step takes `{}` and returns `{added}`; an all-source failure fails the node.
+Watch never includes, excludes or verifies candidates, and never approves the screen gate. New records remain `new`; existing screening states survive merges. Inspect `watch show`, then screen and verify through the normal literature workflow. Show is read-only, with current config/rubric, the `perRun` maximum, the ten most recent runs, and a bounded list of still-new candidates. That list holds up to 500; `--limit` (MCP `limit`, 1 to 500) shortens it and nothing else, which is how an MCP client gets the runs and `perRun` when the result is over 2 MiB. The `watch.run` plan step takes `{}` and returns `{added}`; an all-source failure fails the node.
 
 ## Scheduling watch passes
 
@@ -953,7 +953,7 @@ ares archive <dir> [--confirm FINGERPRINT] [--json]
 ares setup <claude|codex|kimi|pi|qwen|jcode|agy|all|console> [--apply|--undo] [--root ABS] [--json]
 ares watch set <dir> --file PATH|- [--json]
 ares watch run <dir> [--json]
-ares watch show <dir> [--json]
+ares watch show <dir> [--limit 1..500] [--json]
 ares console add <dir> [--json]
 ares console remove <dir> [--json]
 ares console list [--json]
