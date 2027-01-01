@@ -157,7 +157,7 @@ test("MCP accepts padded raw query text and shares the trimmed 500-character run
   const f = await fixture(), cli = await fixture(), query = " ".repeat(1500) + "x".repeat(500) + " ".repeat(1500), input = { v: 1, queries: [{ id: "padded", query, source: "openalex" }] };
   expect(query.length).toBeGreaterThan(500); expect(query.length).toBeLessThanOrEqual(4096);
   expect(validArguments({ study: f.dir, watch: input }, tool("ares_watch_set").inputSchema)).toBe(true);
-  const expected = { config: { v: 1, queries: [{ id: "padded", query: "x".repeat(500), source: "openalex" }] }, changed: true };
+  const expected = { config: { v: 1, queries: [{ id: "padded", query: "x".repeat(500), source: "openalex" }] }, changed: true, perRun: { queries: [{ id: "padded", sources: ["openalex"], limitPerSource: 20, maxRecords: 20 }], maxRecords: 20 } };
   expect(await call(f.server, "ares_watch_set", { study: f.dir, watch: input })).toEqual(expected);
   const output = await run(["watch", "set", cli.dir, "--file", "-", "--json"], cli.env, { ...cli.io, readStdin: async () => JSON.stringify(input) });
   expect(JSON.parse(output.text)).toEqual(expected); expect(readFileSync(watchPath(f.dir))).toEqual(readFileSync(watchPath(cli.dir)));

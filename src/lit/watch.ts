@@ -2,7 +2,8 @@ import { HttpError } from "../http.ts";
 import { join } from "node:path";
 import { assertWritable, boundedText, commit, onlyKeys, openStudy, plain, readLedger, LiteratureContainmentError, readLiteratureFile, sha256, type Actor } from "../study.ts";
 import { loadCandidates } from "./candidates.ts";
-import { SOURCES, type SearchSource, type SourceName } from "./sources.ts";
+import { selectedSources, type Scope } from "../scope.ts";
+import { DEFAULT_SEARCH_LIMIT, SOURCES, type SearchSource, type SourceName } from "./sources.ts";
 
 export const WATCH_BYTES = 65_536, WATCH_QUERIES = 20, WATCH_IDS = 500, WATCH_RUN_BYTES = 60 * 1024, WATCH_RECENT = 10;
 export interface WatchQuery { id: string; query: string; source?: SourceName | "all"; yearFrom?: number; limit?: number }
@@ -12,6 +13,8 @@ export interface SearchResult { added: number; merged: number; dropped: number; 
 export interface WatchError { host: string; status: number | null }
 export interface WatchQueryResult { id: string; added: number; merged: number; dropped: number; linked: number; sources: { source: SearchSource; ok: boolean; returned: number }[]; errors: WatchError[] }
 export type WatchFailureClass = "terminated" | "filesystem" | "network" | "rate" | "server" | "client" | "format" | "internal";
+/** Upper bound on the records one run can receive; null sources mean the scope that decides them cannot be read. */
+export interface WatchPerRun { queries: { id: string; sources: readonly SearchSource[] | null; limitPerSource: number; maxRecords: number | null }[]; maxRecords: number | null }
 export interface WatchRun { cause?: WatchFailureClass; configSha256: string; queries: WatchQueryResult[]; added: number; addedIds: string[]; addedIdsTotal: number; ok: boolean }
 const HOSTS: Record<SearchSource, string> = { kci: "open.kci.go.kr", openalex: "api.openalex.org", s2: "api.semanticscholar.org", arxiv: "export.arxiv.org" };
 class WatchInputError extends Error {}
@@ -79,6 +82,14 @@ export function setWatch(dir: string, raw: unknown, actor: Actor) {
   if (before?.sha256 === sha256(text)) return { config, changed: false };
   commit(dir, [[watchPath(dir), text, WATCH_BYTES]], [{ actor, type: "watch.set", data: { sha256: sha256(text) } }]);
   return { config, changed: true };
+}
+/** Computed from the current scope on every read, never stored. */
+export function watchPerRun(config: WatchConfig, scope: Scope | undefined): WatchPerRun {
+  const queries = config.queries.map(({ id, query, source, limit: limitPerSource = DEFAULT_SEARCH_LIMIT }) => {
+    const sources = source === undefined && !scope ? null : selectedSources(scope, query, source);
+    return { id, sources, limitPerSource, maxRecords: sources && limitPerSource * sources.length };
+  });
+  return { queries, maxRecords: queries.reduce<number | null>((sum, row) => sum === null || row.maxRecords === null ? null : sum + row.maxRecords, 0) };
 }
 function sourceErrors(sources: SearchResult["sources"]): WatchError[] {
   return sources.filter(row => !row.ok).map(row => {

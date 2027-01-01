@@ -1,4 +1,4 @@
-import { SOURCES, type SourceName } from "./lit/sources.ts";
+import { SOURCES, type SearchSource, type SourceName } from "./lit/sources.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { boundedText, commit, onlyKeys, plain, readBytesBounded, readJsonFile, sha256, type Actor } from "./study.ts";
@@ -91,6 +91,13 @@ export function scopeHash(dir: string): string | undefined {
 export function readScope(dir: string): Scope | undefined {
   const path = scopePath(dir);
   return existsSync(path) ? validateScope(readJsonFile(path, SCOPE_BYTES)) : undefined;
+}
+
+/** The sources one query asks: its own source, else the matching subquestion's, else the scope defaults, else all. */
+export function selectedSources(scope: Scope | undefined, query: string, source?: SearchSource | "all"): readonly SearchSource[] {
+  if (source !== undefined) return source === "all" ? SOURCES : [source];
+  const scoped = scope?.subquestionSources && Object.hasOwn(scope.subquestionSources, query) ? scope.subquestionSources[query] : undefined;
+  return scoped ?? scope?.defaultSources ?? SOURCES;
 }
 
 export function setScope(dir: string, raw: unknown, actor: Actor): { scope: Scope; sha256: string; changed: boolean } {

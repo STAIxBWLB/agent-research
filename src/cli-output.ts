@@ -218,6 +218,14 @@ const NEXT: Readonly<Record<string, string[]>> = {
   "investigate close": ["investigate", "show"], "attempt reconcile": ["attempt", "list"], "gate approve": ["gate", "list"],
 };
 
+function watchPerRun(report: Report, value: unknown): void {
+  if (!value) return;
+  const perRun = record(value);
+  report.section("Records per run").table(["Query", "Per source", "Maximum", "Sources"], array(perRun.queries).map(record).map(row =>
+    [text(row.id), text(row.limitPerSource), text(row.maxRecords) || "unknown", row.sources ? array(row.sources).join(", ") : "set by the scope"]), 3);
+  report.kv([["Maximum per run", perRun.maxRecords === null ? "unknown until the scope is set" : `${text(perRun.maxRecords)} records`]]);
+}
+
 function renderView(report: Report, command: string, result: unknown, context: OutputContext) {
   const value = record(result);
   if (command === "status") {
@@ -241,6 +249,12 @@ function renderView(report: Report, command: string, result: unknown, context: O
     const rows: Row[] = [...array(value.rows).map(record), { ...record(value.untagged), id: "Untagged", text: "" }, { ...record(value.totals), id: "Total", text: "" }];
     report.section("Subquestions").table(["ID", "Included", "Verified", ...(showDocuments ? ["Documents"] : []), "Cards", "Question"], rows.map(row =>
       [text(row.id), text(row.included), text(row.verified), ...(showDocuments ? [text(row.documentVerified)] : []), text(row.cards), text(row.text)]), showDocuments ? 5 : 4, { dropEmptyColumns: false });
+    return;
+  }
+  if (command === "watch show") {
+    const { perRun, ...rest } = value;
+    rows(report, readable(rest, context.now));
+    watchPerRun(report, perRun);
     return;
   }
   if (command === "gate list") { gates(report, array(result), context); return; }
@@ -400,6 +414,7 @@ export function renderResult(command: string, result: unknown, code: number, col
     if (command === "selection calibrate") report.section("Recommendation").kv([
       ["Method", value.method], ["Minimum delta", value.recommendedMinDelta], ["Receipt SHA-256", value.sha256],
     ]);
+    if (command === "watch set") watchPerRun(report, value.perRun);
     if (command === "runners set" && value.state === "pending" && context.values.dir) report.next(commandLine(["gate", "approve", context.values.dir, "runners"]));
     if (context.values.dir && NEXT[command] && !(slides && command === "paper build")) report.next(commandLine([...NEXT[command], context.values.dir]));
     const warnings = array(value.warnings);

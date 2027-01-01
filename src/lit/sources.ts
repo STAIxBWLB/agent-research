@@ -7,6 +7,8 @@ export const SOURCES: readonly SourceName[] = ["openalex", "s2", "arxiv"];
 export type SearchSource = SourceName | "kci";
 export const OPT_IN_SOURCES = ["kci"] as const;
 export const KCI_KEY_HELP = "KCI_API_KEY is not set; apply for a KCI Open API key at https://www.kci.go.kr (KCI Open API) and export KCI_API_KEY";
+/** Records asked of each selected source, not of the whole query. */
+export const DEFAULT_SEARCH_LIMIT = 20;
 export interface SearchOptions { limit: number; yearFrom?: number; yearTo?: number; retry?: { sleep(ms: number): Promise<void>; now(): number } }
 export interface SourceResult { source: SearchSource; ok: boolean; records: RawCandidate[]; error?: string; attempts?: number; warning?: "rate-limit" | "source-failed" }
 

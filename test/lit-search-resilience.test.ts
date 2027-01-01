@@ -5,7 +5,7 @@ import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
 import { readLedger } from "../src/study.ts";
-import { watchPath } from "../src/lit/watch.ts";
+import { watchPath, type WatchPerRun } from "../src/lit/watch.ts";
 import { fakeHttp, fixture, ok, searchRoutes, tempDir, type Route } from "./helpers.ts";
 
 const s2 = "https://api.semanticscholar.org/";
@@ -86,7 +86,7 @@ test("watch set and show report the sources and the per-source maximum that the 
   await ops.scope(dir, { question: "Synthetic search", subquestions: ["Special query"], defaultSources: ["openalex", "s2"], subquestionSources: { "Special query": ["arxiv"] } }, ctx);
   const config = { v: 1, queries: [{ id: "every", query: "Every source", source: "all", limit: 12 }, { id: "named", query: "Special query", source: "s2", limit: 5 },
     { id: "generic", query: "Ordinary query" }, { id: "special", query: "  Special query  ", limit: 7 }] };
-  const perRun = { queries: [
+  const perRun: WatchPerRun = { queries: [
     { id: "every", sources: ["openalex", "s2", "arxiv"], limitPerSource: 12, maxRecords: 36 },
     { id: "named", sources: ["s2"], limitPerSource: 5, maxRecords: 5 },
     { id: "generic", sources: ["openalex", "s2"], limitPerSource: 20, maxRecords: 40 },
@@ -99,7 +99,7 @@ test("watch set and show report the sources and the per-source maximum that the 
   expect(JSON.stringify(readLedger(dir))).not.toContain("perRun");
   expect(fake.requested).toEqual([]);
   const ran = await ops.watchRun(dir, ctx);
-  expect(ran.queries.map(row => ({ id: row.id, sources: row.sources.map(source => source.source) }))).toEqual(perRun.queries.map(({ id, sources }) => ({ id, sources })));
+  expect<unknown>(ran.queries.map(row => ({ id: row.id, sources: row.sources.map(source => source.source) }))).toEqual(perRun.queries.map(({ id, sources }) => ({ id, sources })));
   // One request per selected source, each asking for the query's own limit.
   const size = (url: string) => Number(new URL(url).searchParams.get("per-page") ?? new URL(url).searchParams.get("limit") ?? new URL(url).searchParams.get("max_results"));
   expect(fake.requested.map(row => size(row.url))).toEqual([12, 12, 12, 5, 20, 20, 7]);
@@ -112,7 +112,7 @@ test("a watch query without a source is undetermined until the scope can be read
   const { dir, ctx } = await study(searchRoutes());
   expect(ops.watchShow(dir).perRun).toBeNull();
   const named = { id: "named", query: "Named source", source: "all", limit: 12 }, inherited = { id: "inherited", query: "Ordinary query", limit: 4 };
-  const perRun = { queries: [{ id: "named", sources: ["openalex", "s2", "arxiv"], limitPerSource: 12, maxRecords: 36 }, { id: "inherited", sources: null, limitPerSource: 4, maxRecords: null }], maxRecords: null };
+  const perRun: WatchPerRun = { queries: [{ id: "named", sources: ["openalex", "s2", "arxiv"], limitPerSource: 12, maxRecords: 36 }, { id: "inherited", sources: null, limitPerSource: 4, maxRecords: null }], maxRecords: null };
   expect((await ops.watchSet(dir, { v: 1, queries: [named, inherited] }, ctx)).perRun).toEqual(perRun);
   expect((await ops.watchSet(dir, { v: 1, queries: [named] }, ctx)).perRun).toMatchObject({ maxRecords: 36 });
   writeFileSync(join(dir, "scope.json"), "{broken");
