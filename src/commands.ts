@@ -12,7 +12,7 @@ import { readProvenance, compareLineage, attemptReuseView, type ProvenanceOption
 import { validateAutonomyMode, validatePhase, PHASES, ACCEPT_ARTIFACTS, resolveAutonomy, type AcceptArtifact, type Autonomy } from "./autonomy.ts";
 import { copilotBinding, requireCopilotAccept } from "./copilot.ts";
 import { addStudy, removeStudy, readRegistry } from "./console/registry.ts";
-import { readWatchSnapshot, setWatch, runWatch, showWatch, recordWatchFailure, watchFailureClass, type WatchSnapshot } from "./lit/watch.ts";
+import { readWatchSnapshot, setWatch, runWatch, showWatch, recordWatchFailure, watchFailureClass, watchPerRun, type WatchSnapshot } from "./lit/watch.ts";
 import { runSetup, type SetupMode } from "./setup.ts";
 import { proposeSkill, decideSkill, listSkills, checkSkill } from "./memory/skills.ts";
 import { rankLessons, type LessonRankOptions } from "./memory/lessons.ts";
@@ -46,13 +46,13 @@ import { exportBundle } from "./study-export.ts";
 import { existsSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Http } from "./http.ts";
-import { readScope, scopeSubquestions, scopeHash, setScope, taggedSubquestions } from "./scope.ts";
+import { readScope, scopeSubquestions, scopeHash, selectedSources, setScope, taggedSubquestions } from "./scope.ts";
 import { boundedText, commit, decideGate, gateState, GATES, initStudy, openStudy, readBytesBounded, readLedger, readTextBounded, requireGate, isHarnessGate, isDocumentGate, sha256, withLock, readPlanOwner, StudyLockBusyError, type Actor, type Binder, type GateName, type Study, STUDY_BYTES } from "./study.ts";
 import { arxivIdFromDoi, candidatesFile, includedHash, isVerified, loadCandidates, mergeCandidates, mergeExactCandidate, normalizeIsbn, normDoi, normArxiv, sameWork, verifySubject, type Candidate } from "./lit/candidates.ts";
 import { litQueries, nextSearchId, validateIntent } from "./lit/queries.ts";
 import { flowMarkdown, litFlow, litFlowBySq } from "./lit/flow.ts";
 import { addDatasetItems, freezeDataset, listDatasets, showDataset } from "./dataset.ts";
-import { KCI_KEY_HELP, lookupIsbn, searchSource, SOURCES, type SearchSource, type SourceName } from "./lit/sources.ts";
+import { DEFAULT_SEARCH_LIMIT, KCI_KEY_HELP, lookupIsbn, searchSource, SOURCES, type SearchSource, type SourceName } from "./lit/sources.ts";
 import { ARXIV_NEW, ARXIV_OLD, DOI, lookupIdentifier, REGISTRY_HOST, verifyCandidates } from "./lit/verify.ts";
 import { assignCitekeys, citationLabel, corporateAuthor, renderBib } from "./lit/bibtex.ts";
 import { DocumentFetchError } from "./lit/document-fetch.ts";
@@ -330,7 +330,7 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
   const source = options.source;
   if (source !== undefined && source !== "all" && source !== "kci" && !SOURCES.includes(source as SourceName)) throw new Error("--source: openalex, s2, arxiv, kci or all");
   if (source === "kci" && !ctx.http.env.KCI_API_KEY?.trim()) throw new Error(`--source kci: ${KCI_KEY_HELP}`);
-  const limit = options.limit ?? 20;
+  const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("--limit: 1..50");
   if (options.yearFrom !== undefined && (!Number.isSafeInteger(options.yearFrom) || options.yearFrom < 1000 || options.yearFrom > 2100)) throw new Error("--year-from: year 1000..2100");
   const sc = readScope(dir);
@@ -338,8 +338,7 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
   const yearFrom = options.yearFrom ?? sc.yearFrom;
   if (yearFrom !== undefined && sc.yearTo !== undefined && yearFrom > sc.yearTo) throw new Error(`--year-from: after the scope's yearTo ${sc.yearTo}`);
   const approval = requireGate(dir, study, "scope", binder(dir));
-  const scoped = sc.subquestionSources && Object.hasOwn(sc.subquestionSources, q) ? sc.subquestionSources[q] : undefined;
-  const names: readonly SearchSource[] = source === undefined ? scoped ?? sc.defaultSources ?? SOURCES : source === "all" ? SOURCES : [source as SearchSource];
+  const names = selectedSources(sc, q, source as SearchSource | "all" | undefined);
   const retry = retryRateLimits ? { now: ctx.now ?? Date.now, sleep: ctx.sleep ?? (async (ms: number) => { await new Promise(resolve => setTimeout(resolve, ms)); }) } : undefined;
   const results = [];
   for (const name of names) results.push(await searchSource(ctx.http, name, q, { limit, ...(retry ? { retry } : {}), ...(yearFrom !== undefined ? { yearFrom } : {}), ...(sc.yearTo !== undefined ? { yearTo: sc.yearTo } : {}) }));
@@ -930,8 +929,12 @@ export const skillList = (dir: string) => listSkills(dir);
 
 export const setup = (target: string, mode: SetupMode, env: NodeJS.ProcessEnv, options: { cwd?: string; root?: string } = {}) => runSetup(target, mode, { ...options, env });
 
+/** For the report only: an unreadable scope leaves inherited sources undetermined. watchPreflight still refuses it. */
+function watchScope(dir: string) { try { return readScope(dir); } catch { return undefined; } }
 export async function watchSet(dirArg: string, raw: unknown, ctx: Pick<Ctx, "actor">) {
-  const { dir } = openStudy(dirArg); return withLock(dir, () => setWatch(dir, raw, ctx.actor));
+  const { dir } = openStudy(dirArg); return withLock(dir, () => {
+    const result = setWatch(dir, raw, ctx.actor); return { ...result, perRun: watchPerRun(result.config, watchScope(dir)) };
+  });
 }
 function watchPreflight(dir: string, study: Study): WatchSnapshot {
   const snapshot = readWatchSnapshot(dir), scope = readScope(dir);
@@ -987,7 +990,10 @@ export function watchRunDetached(dirArg: string, ctx: Ctx, track?: (completion: 
   track?.(completion, () => terminate());
   return admission;
 }
-export const watchShow = (dir: string) => ({ ...showWatch(dir), newCandidates: list(dir, { status: "new", limit: 500 }) });
+export function watchShow(dirArg: string) {
+  const { dir } = openStudy(dirArg), shown = showWatch(dir);
+  return { ...shown, perRun: shown.config && watchPerRun(shown.config, watchScope(dir)), newCandidates: list(dir, { status: "new", limit: 500 }) };
+}
 
 function consoleHome(env: NodeJS.ProcessEnv): string {
   return env.AGENTHUB_HOME?.trim() || join(sessionHome(env), ".agenthub");

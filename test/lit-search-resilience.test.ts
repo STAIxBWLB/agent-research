@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
 import { createAresMcp } from "../src/mcp-tools.ts";
 import { readLedger } from "../src/study.ts";
+import { watchPath, type WatchPerRun } from "../src/lit/watch.ts";
 import { fakeHttp, fixture, ok, searchRoutes, tempDir, type Route } from "./helpers.ts";
 
 const s2 = "https://api.semanticscholar.org/";
@@ -76,4 +79,70 @@ test("source-less watch queries inherit scope defaults and malformed arXiv feeds
   await ops.watchSet(dir, { v: 1, queries: [{ id: "generic", query: "Ordinary query" }, { id: "special", query: "Special query" }] }, ctx);
   expect((await ops.watchRun(dir, ctx)).queries.map(row => row.sources.map(source => source.source))).toEqual([["openalex"], ["arxiv"]]);
   expect((await ops.search(dir, "Special query", {}, ctx)).sources[0]).toMatchObject({ error: "export.arxiv.org: format" });
+});
+
+test("watch set and show report the sources and the per-source maximum that the next run uses", async () => {
+  const { dir, ctx, fake } = await study(searchRoutes());
+  await ops.scope(dir, { question: "Synthetic search", subquestions: ["Special query"], defaultSources: ["openalex", "s2"], subquestionSources: { "Special query": ["arxiv"] } }, ctx);
+  const config = { v: 1, queries: [{ id: "every", query: "Every source", source: "all", limit: 12 }, { id: "named", query: "Special query", source: "s2", limit: 5 },
+    { id: "generic", query: "Ordinary query" }, { id: "special", query: "  Special query  ", limit: 7 }] };
+  const perRun: WatchPerRun = { queries: [
+    { id: "every", sources: ["openalex", "s2", "arxiv"], limitPerSource: 12, maxRecords: 36 },
+    { id: "named", sources: ["s2"], limitPerSource: 5, maxRecords: 5 },
+    { id: "generic", sources: ["openalex", "s2"], limitPerSource: 20, maxRecords: 40 },
+    { id: "special", sources: ["arxiv"], limitPerSource: 7, maxRecords: 7 },
+  ], maxRecords: 88 };
+  expect(await ops.watchSet(dir, config, ctx)).toMatchObject({ changed: true, perRun });
+  expect(await ops.watchSet(dir, config, ctx)).toMatchObject({ changed: false, perRun });
+  expect(ops.watchShow(dir).perRun).toEqual(perRun);
+  // A caller that edits its copy must not change what later searches ask.
+  ops.watchShow(dir).perRun!.queries[0]!.sources!.pop();
+  expect(ops.watchShow(dir).perRun).toEqual(perRun);
+  expect(readFileSync(watchPath(dir), "utf8")).not.toContain("perRun");
+  expect(JSON.stringify(readLedger(dir))).not.toContain("perRun");
+  expect(fake.requested).toEqual([]);
+  const ran = await ops.watchRun(dir, ctx);
+  expect<unknown>(ran.queries.map(row => ({ id: row.id, sources: row.sources.map(source => source.source) }))).toEqual(perRun.queries.map(({ id, sources }) => ({ id, sources })));
+  // One request per selected source, each asking for the query's own limit.
+  const size = (url: string) => Number(new URL(url).searchParams.get("per-page") ?? new URL(url).searchParams.get("limit") ?? new URL(url).searchParams.get("max_results"));
+  expect(fake.requested.map(row => size(row.url))).toEqual([12, 12, 12, 5, 20, 20, 7]);
+  // The report follows the current scope without another watch set.
+  await ops.scope(dir, { question: "Synthetic search", defaultSources: ["arxiv"] }, ctx);
+  expect(ops.watchShow(dir).perRun).toMatchObject({ queries: [{ maxRecords: 36 }, { maxRecords: 5 }, { sources: ["arxiv"], maxRecords: 20 }, { sources: ["arxiv"], maxRecords: 7 }], maxRecords: 68 });
+});
+
+test("a watch query without a source is undetermined until the scope can be read", async () => {
+  const { dir, ctx } = await study(searchRoutes());
+  expect(ops.watchShow(dir).perRun).toBeNull();
+  const named = { id: "named", query: "Named source", source: "all", limit: 12 }, inherited = { id: "inherited", query: "Ordinary query", limit: 4 };
+  const perRun: WatchPerRun = { queries: [{ id: "named", sources: ["openalex", "s2", "arxiv"], limitPerSource: 12, maxRecords: 36 }, { id: "inherited", sources: null, limitPerSource: 4, maxRecords: null }], maxRecords: null };
+  expect((await ops.watchSet(dir, { v: 1, queries: [named, inherited] }, ctx)).perRun).toEqual(perRun);
+  expect((await ops.watchSet(dir, { v: 1, queries: [named] }, ctx)).perRun).toMatchObject({ maxRecords: 36 });
+  writeFileSync(join(dir, "scope.json"), "{broken");
+  expect(await ops.watchSet(dir, { v: 1, queries: [named, inherited] }, ctx)).toMatchObject({ changed: true, perRun });
+  expect(ops.watchShow(dir).perRun).toEqual(perRun);
+  await expect(ops.watchRun(dir, ctx)).rejects.toThrow();
+});
+
+test("watch set and watch show text states the maximum per query and per run", async () => {
+  const { dir, ctx, fake } = await study(searchRoutes()), file = join(tempDir(), "watch.json");
+  const text = async (...args: string[]) => (await run(args, { LANG: "C", COLUMNS: "80" }, { http: fake.http })).text;
+  writeFileSync(file, JSON.stringify({ v: 1, queries: [{ id: "every", query: "Every source", source: "all", limit: 12 }, { id: "inherited", query: "Ordinary query", limit: 4 }] }));
+  for (const shown of [await text("watch", "set", dir, "--file", file), await text("watch", "show", dir)]) {
+    expect(shown).toMatch(/every +12 +36 +openalex, s2, arxiv/);
+    expect(shown).toMatch(/inherited +4 +unknown +set by the scope/);
+    expect(shown.replace(/\s+/g, " ")).toMatch(/Maximum per run: unknown, scope\.json is missing or unreadable; set it with ares scope <dir> --file PATH or restore the file/);
+  }
+  await ops.scope(dir, { question: "Synthetic search", defaultSources: ["arxiv"] }, ctx);
+  for (const shown of [await text("watch", "set", dir, "--file", file), await text("watch", "show", dir)]) {
+    expect(shown).toMatch(/inherited +4 +4 +arxiv/);
+    expect(shown).toMatch(/Maximum per run: +40 records/);
+  }
+});
+
+test("help and MCP descriptions call the search limit per source", async () => {
+  expect((await run(["lit", "search", "--help"])).text).toMatch(/--limit .*Request 1 to 50 records per source/);
+  const tools = createAresMcp({}, fakeHttp([]).http).tools;
+  const schema = (name: string) => JSON.stringify(tools.find(tool => tool.name === name)!.inputSchema);
+  for (const name of ["ares_lit_search", "ares_watch_set"]) expect(schema(name)).toContain("per source");
 });

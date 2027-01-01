@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The library now exports `auditPairs(dir, manifest)`, a read-only completeness check for planned paired comparisons (#308). It accounts for every declared case and arm, treats a `retryOf` chain as one sample, and names why a pair cannot be compared: a missing or duplicate arm, changed task inputs, a missing metric or cost, or different executors. `ares investigate` output is unchanged.
+- Command help, MCP descriptions, the README and the playbook now say that the literature search limit applies to each source (#310). `ares watch set` and `ares watch show` add `perRun`, the sources and maximum records of each saved query and their sum for one run. The number of records requested is unchanged.
 
 ## [0.11.0] - 2026-12-23
 

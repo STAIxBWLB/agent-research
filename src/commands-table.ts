@@ -228,7 +228,7 @@ export const FLAG_OVERRIDES: Readonly<Record<string, string>> = {
   "lit card export --format": "Render a local Markdown or CSV report",
   "executor check --run": "Verify final-only input manifests",
   "setup --root": "Pin an absolute release directory",
-  "lit search --limit": "Return 1 to 50 candidates",
+  "lit search --limit": "Request 1 to 50 records per source (default 20)",
   "lit list --limit": "Return 1 to 500 candidates",
   "lit card --file": "Read the extraction card JSON",
   "harness import --file": "Read fixture JSON from a file or stdin",
