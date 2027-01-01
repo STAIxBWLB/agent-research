@@ -10,7 +10,7 @@ import { validateCalibrationOptions, type CalibrationOptions } from "./exp/calib
 import { createHttp, type Http } from "./http.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { validateExecutionReference } from "./provenance.ts";
-import { detectActor, openStudy, readTextBounded, releaseStudyLocksForExit } from "./study.ts";
+import { detectActor, openStudy, OptionValueError, readTextBounded, releaseStudyLocksForExit } from "./study.ts";
 
 const INPUT_BYTES = 65_536;
 export interface Io extends ops.ExperimentRuntime { readStdin?: () => Promise<string>; writeStderr?: (line: string) => void; http?: Http; signal?: AbortSignal }
@@ -672,7 +672,7 @@ export async function main(args: string[]): Promise<number> {
     const tty = Boolean(process.stderr.isTTY);
     const columns = streamWidth(tty, process.stderr.columns, env);
     const color = colorFor(cli.options, tty, env) === true;
-    const usage = error instanceof UsageError || error instanceof GpuLeaseError;
+    const usage = error instanceof UsageError || error instanceof OptionValueError || error instanceof GpuLeaseError;
     let message = error instanceof Error ? error.message : "operation failed";
     if (message.startsWith("usage: ares ")) message = `${cli.spec?.name ?? "command"}: missing or invalid arguments`;
     const diagnostic = renderError(fillMessage(message, cli.context?.values ?? {}), tty, color, outputAscii(cli.options, env), Math.min(columns ?? 80, 80));

@@ -41,6 +41,22 @@ test("status color and ASCII policy, stable JSON bytes and pipe width", () => {
   expect(invoke(["autonomy", "show", dir]).stdout).toContain("ares Autonomy show");
 });
 
+test("an option value outside its set or range is a usage error in text and JSON", () => {
+  const dir = join(tempDir(), "study"); expect(invoke(["init", dir, "--question", "Synthetic question"]).code).toBe(0);
+  const search = ["lit", "search", dir, "query"], cases: [string[], string][] = [
+    [[...search, "--source", ""], "--source: openalex, s2, arxiv, kci or all"], [[...search, "--source", "unknown"], "--source: openalex, s2, arxiv, kci or all"],
+    [[...search, "--intent", "unknown"], "--intent: unknown query intent"], [[...search, "--limit", "51"], "--limit: 1..50"], [[...search, "--year-from", "999"], "--year-from: year 1000..2100"],
+    [["lit", "list", dir, "--status", "unknown"], "--status: new, included or excluded"], [["lit", "list", dir, "--limit", "501"], "--limit: 1..500"],
+    [["watch", "show", dir, "--limit", "0"], "--limit: 1..500"], [["watch", "show", dir, "--limit", "501"], "--limit: 1..500"],
+  ];
+  for (const [args, message] of cases) for (const json of [[], ["--json"]]) {
+    const refused = invoke([...args, ...json]);
+    expect(refused).toMatchObject({ code: 2, stdout: "" });
+    expect(refused.stderr).toContain(message); expect(refused.stderr).toContain("\nUsage: ares ");
+  }
+  const noScope = invoke(search); expect(noScope.code).toBe(1); expect(noScope.stderr).not.toContain("Usage: ares ");
+});
+
 test("usage and operational failures stay on stderr and preserve the next step", () => {
   const missing = join(tempDir(), "missing");
   const operational = invoke(["status", missing]);

@@ -219,6 +219,8 @@ export function initStudy(dir: string, options: { question: string; mode?: strin
 const ownedStudyLocks = new Set<() => void>();
 /** MCP termination only: call immediately before process exit, never while continuing async work. */
 export function releaseStudyLocksForExit(): void { for (const release of [...ownedStudyLocks]) release(); }
+/** An option value outside its accepted set or range: the CLI reports it as a usage error (exit 2). */
+export class OptionValueError extends Error {}
 export class StudyLockBusyError extends Error {}
 export interface StudyReadLock {readonly scope: "owned-study-read"}
 const studyReadLocks = new WeakMap<StudyReadLock, {root: string; file: string; dev: number | bigint; ino: number | bigint}>();

@@ -1,5 +1,5 @@
 import { loadCandidates } from "./candidates.ts";
-import { openStudy, plain, readLedger, type LedgerEvent } from "../study.ts";
+import { openStudy, OptionValueError, plain, readLedger, type LedgerEvent } from "../study.ts";
 
 /** Query intents (#103). ares records them; it never generates or ranks queries. */
 export const QUERY_INTENTS = ["lexical", "semantic", "background"] as const;
@@ -7,7 +7,7 @@ export type QueryIntent = typeof QUERY_INTENTS[number];
 export type IntentLabel = QueryIntent | "unspecified";
 
 export function validateIntent(raw: unknown, field = "--intent"): QueryIntent {
-  if (typeof raw !== "string" || !(QUERY_INTENTS as readonly string[]).includes(raw)) throw new Error(`${field}: unknown query intent; use ${QUERY_INTENTS.join(", ")} or omit it`);
+  if (typeof raw !== "string" || !(QUERY_INTENTS as readonly string[]).includes(raw)) throw new OptionValueError(`${field}: unknown query intent; use ${QUERY_INTENTS.join(", ")} or omit it`);
   return raw as QueryIntent;
 }
 /** Ledger events carry no id; a search is named by its 1-based ordinal among lit.search events in the append-only ledger. */
