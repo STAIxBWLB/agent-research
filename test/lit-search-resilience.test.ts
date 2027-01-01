@@ -95,6 +95,9 @@ test("watch set and show report the sources and the per-source maximum that the 
   expect(await ops.watchSet(dir, config, ctx)).toMatchObject({ changed: true, perRun });
   expect(await ops.watchSet(dir, config, ctx)).toMatchObject({ changed: false, perRun });
   expect(ops.watchShow(dir).perRun).toEqual(perRun);
+  // A caller that edits its copy must not change what later searches ask.
+  ops.watchShow(dir).perRun!.queries[0]!.sources!.pop();
+  expect(ops.watchShow(dir).perRun).toEqual(perRun);
   expect(readFileSync(watchPath(dir), "utf8")).not.toContain("perRun");
   expect(JSON.stringify(readLedger(dir))).not.toContain("perRun");
   expect(fake.requested).toEqual([]);
@@ -128,7 +131,7 @@ test("watch set and watch show text states the maximum per query and per run", a
   for (const shown of [await text("watch", "set", dir, "--file", file), await text("watch", "show", dir)]) {
     expect(shown).toMatch(/every +12 +36 +openalex, s2, arxiv/);
     expect(shown).toMatch(/inherited +4 +unknown +set by the scope/);
-    expect(shown).toMatch(/Maximum per run: +unknown until the scope is set/);
+    expect(shown).toMatch(/Maximum per run: +unknown, scope\.json is missing or unreadable/);
   }
   await ops.scope(dir, { question: "Synthetic search", defaultSources: ["arxiv"] }, ctx);
   for (const shown of [await text("watch", "set", dir, "--file", file), await text("watch", "show", dir)]) {
