@@ -1,8 +1,9 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { ROLE_SGR, cellWidth, paint } from "@staix/cli-output";
 import { status } from "../src/commands.ts";
+import { readTextBounded, STUDY_BYTES } from "../src/study.ts";
 import { tempDir } from "./helpers.ts";
 
 const cli = join(import.meta.dir, "..", "bin", "ares.js");
@@ -74,7 +75,7 @@ test("init refuses an empty or unknown mode or autonomy and creates nothing", ()
       expect(readdirSync(parent)).toEqual([]);
     }
   expect(invoke(init).code).toBe(0);
-  expect(JSON.parse(readFileSync(join(dir, "study.json"), "utf8"))).toMatchObject({ v: 1, mode: "survey", autonomy: "gates" });
+  expect(JSON.parse(readTextBounded(join(dir, "study.json"), STUDY_BYTES))).toMatchObject({ v: 1, mode: "survey", autonomy: "gates" });
 });
 
 test("usage and operational failures stay on stderr and preserve the next step", () => {

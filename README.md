@@ -103,6 +103,8 @@ ares lit bib study                          # writes study/refs/references.bib
 ares cite check study draft.md              # exit 1 on unknown or unverified [@keys]
 ```
 
+`ares init` starts a survey study in `gates` mode when `--mode` and `--autonomy` are omitted. An empty or unknown value for either is a usage error and creates nothing.
+
 Generated BibTeX emits `doi` and `url` verbatim for biblatex/biber or a style that handles those fields verbatim.
 
 `ares playbook` prints the full standalone workflow and its rules. Command results default to text. Views omit internal hashes and use relative times. Checks put findings first and list skipped executor prerequisites. Preview commands print the confirmation command for the reviewed inputs. The `lit list` table shows identifier, year, status, verification and title. Include `--json` when you need authors or abstracts. Use `--json` for compact machine output on commands that support it, `--color=auto|always|never` to control color, or `--ascii` for ASCII markers. Results go to stdout and diagnostics go to stderr. Usage errors exit 2. Run `ares --help` for the grouped overview or `ares help <command>` for usage, flags and examples.
