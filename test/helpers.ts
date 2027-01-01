@@ -54,7 +54,7 @@ export function fakeHttp(routes: [string, Route][], env: NodeJS.ProcessEnv = {},
     if (response.status !== 200 || !mediaType) throw new DocumentFetchError(host, "refused response", response.status);
     return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType };
   };
-  return { http, requested };
+  return { http, requested, fetchImpl };
 }
 export const ok = (body: string): Route => ({ status: 200, body });
 export const status = (code: number): Route => ({ status: code, body: "" });

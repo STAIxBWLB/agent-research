@@ -1076,7 +1076,7 @@ Automatic idea generation, automatic manuscript writing/reviewing, LaTeX/PDF bui
 
 ## MCP transport
 
-Run `ares mcp` for newline-delimited stdio, or `ares mcp --listen /absolute/path/ares.sock [--idle-exit-ms N]` for a same-user Unix socket on macOS or Linux. Each socket connection starts its own MCP session. Its hello frame supplies the client's working directory and the environment keys listed in `ares manifest --json` under `mcp.env`. Manifest `mcp.shared` allows asuite to multiplex sessions in one backend. Use an unused socket path in an existing writable directory. Omit the idle timeout to keep listening.
+Run `ares mcp` for newline-delimited stdio, or `ares mcp --listen /absolute/path/ares.sock [--idle-exit-ms N]` for a same-user Unix socket on macOS or Linux. Each socket connection starts its own MCP session. Its hello frame supplies the client's working directory and the environment keys listed in `ares manifest --json` under `mcp.env`. A host that keeps its own copy of that list must refresh it after an upgrade and reconnect, or the server never receives a newly added key. Manifest `mcp.shared` allows asuite to multiplex sessions in one backend. Use an unused socket path in an existing writable directory. Omit the idle timeout to keep listening.
 
 ## Release
 
