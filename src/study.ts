@@ -1,5 +1,5 @@
 import { sessionCwd, sessionEnv } from "./session.ts";
-import { validateAutonomy, validateAutonomyMode, resolveAutonomy, ACCEPT_ARTIFACTS, type Autonomy, type Phase, type AcceptArtifact } from "./autonomy.ts";
+import { validateAutonomy, resolveAutonomy, ACCEPT_ARTIFACTS, AUTONOMY_MODES, type Autonomy, type AutonomyMode, type Phase, type AcceptArtifact } from "./autonomy.ts";
 export type { Autonomy } from "./autonomy.ts";
 import { hostname } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -192,10 +192,10 @@ export function validateStudy(raw: unknown): Study {
 }
 
 export function initStudy(dir: string, options: { question: string; mode?: string; autonomy?: string }, actor: Actor): Study {
-  const root = resolve(dir);
+  const root = resolve(dir), mode = options.mode ?? "survey", autonomy = (options.autonomy ?? "gates") as AutonomyMode;
+  if (mode !== "survey" && mode !== "experiment") throw new OptionValueError("--mode: survey or experiment");
+  if (!AUTONOMY_MODES.includes(autonomy)) throw new OptionValueError("--autonomy: auto, gates, copilot or step");
   if (existsSync(join(root, "study.json"))) throw new Error(`${root}: a study already exists here`);
-  const mode = options.mode ?? "survey", autonomy = validateAutonomyMode(options.autonomy ?? "gates");
-  if (mode !== "survey" && mode !== "experiment") throw new Error("--mode: survey or experiment");
   const study: Study = { v: autonomy === "auto" || autonomy === "gates" ? 1 : 2, id: randomUUID(), question: boundedText(options.question, "--question", QUESTION_MAX), mode, autonomy, createdAt: new Date().toISOString() };
   for (const sub of ["", "literature", "literature/cards", "refs"]) mkdirSync(join(root, sub), { recursive: true });
   // link() refuses an existing target, so two concurrent inits cannot both create the study.

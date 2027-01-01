@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { ROLE_SGR, cellWidth, paint } from "@staix/cli-output";
@@ -62,6 +62,19 @@ test("an option value outside its set or range is a usage error in text and JSON
   mkdirSync(join(dir, "literature"), { recursive: true }); writeFileSync(join(dir, "literature", "watch.json"), '{"v":2}\n');
   expect(invoke(["watch", "show", dir, "--limit", "501"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--limit: 1..500") });
   expect(invoke(["watch", "show", dir])).toMatchObject({ code: 1, stderr: expect.stringContaining("unsupported version") });
+});
+
+test("init refuses an empty or unknown mode or autonomy and creates nothing", () => {
+  const parent = tempDir(), dir = join(parent, "study"), init = ["init", dir, "--question", "Synthetic question"];
+  for (const [option, message] of [["--mode", "--mode: survey or experiment"], ["--autonomy", "--autonomy: auto, gates, copilot or step"]] as const)
+    for (const value of ["", "unknown"]) for (const extra of [[], ["--json"]]) {
+      const refused = invoke([...init, option, value, ...extra]);
+      expect(refused).toMatchObject({ code: 2, stdout: "" });
+      expect(refused.stderr).toContain(message); expect(refused.stderr).toContain("\nUsage: ares init ");
+      expect(readdirSync(parent)).toEqual([]);
+    }
+  expect(invoke(init).code).toBe(0);
+  expect(JSON.parse(readFileSync(join(dir, "study.json"), "utf8"))).toMatchObject({ v: 1, mode: "survey", autonomy: "gates" });
 });
 
 test("usage and operational failures stay on stderr and preserve the next step", () => {

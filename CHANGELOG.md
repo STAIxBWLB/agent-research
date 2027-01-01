@@ -8,6 +8,7 @@
 - `ares lit search --source ""` is now refused like any other unknown source. It used to search the scope defaults or all sources (#312).
 - A value outside the accepted set or range for `lit search --source`, `--intent`, `--limit` or `--year-from`, or `lit list --status` or `--limit` now exits 2 with a usage hint, as documented for usage errors. Values these checks already refused used to exit 1. The messages are unchanged. The new `watch show --limit` follows the same rule. A `--year-from` within 1000..2100 but after the saved scope's `yearTo` is a conflict with the study and still exits 1. `lit list --status ""` is refused the same way instead of listing every status (#312).
 - `ares_lit_search` with `source: "kci"` now works over MCP. The server dropped `KCI_API_KEY` from the session environment, so the search was refused even when the key was set. `ares manifest --json` adds `KCI_API_KEY` to `mcp.env`, the list a host uses to decide which variables to pass (#314).
+- `ares init` now refuses `--mode ""` and `--autonomy ""`. An empty value used to create a study with the default. Any value outside the accepted set exits 2 with a usage hint and creates nothing. Unknown values used to exit 1, and the `--autonomy` message now names the option and its four values instead of pointing at `ares autonomy set` (#315).
 
 ## [0.11.0] - 2026-12-23
 
