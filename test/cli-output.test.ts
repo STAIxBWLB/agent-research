@@ -51,8 +51,10 @@ test("an option value outside its set or range is a usage error in text and JSON
     [["lit", "list", dir, "--status", ""], "--status: new, included or excluded"], [["lit", "list", dir, "--status", "unknown"], "--status: new, included or excluded"], [["lit", "list", dir, "--limit", "501"], "--limit: 1..500"],
     [["watch", "show", dir, "--limit", "0"], "--limit: 1..500"], [["watch", "show", dir, "--limit", "501"], "--limit: 1..500"],
   ];
-  for (const [args, message] of cases) for (const json of [[], ["--json"]]) {
-    const refused = invoke([...args, ...json]);
+  // The same refusal without a study: option values are checked before it is opened.
+  const missing = join(tempDir(), "missing");
+  for (const [args, message] of cases) for (const extra of [[], ["--json"], null]) {
+    const refused = invoke(extra ? [...args, ...extra] : args.map(arg => arg === dir ? missing : arg));
     expect(refused).toMatchObject({ code: 2, stdout: "" });
     expect(refused.stderr).toContain(message); expect(refused.stderr).toContain("\nUsage: ares ");
   }
