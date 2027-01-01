@@ -241,7 +241,8 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
       count(spec, positional, 1);
       const question = str("--question");
       if (question === undefined) throw new UsageError("init: --question is required");
-      result = ops.init(positional[0]!, { question, ...(str("--mode") ? { mode: str("--mode")! } : {}), ...(str("--autonomy") ? { autonomy: str("--autonomy")! } : {}) }, ctx);
+      const mode = str("--mode"), autonomy = str("--autonomy");
+      result = ops.init(positional[0]!, { question, ...(mode === undefined ? {} : { mode }), ...(autonomy === undefined ? {} : { autonomy }) }, ctx);
       break;
     }
     case "plan set": {
