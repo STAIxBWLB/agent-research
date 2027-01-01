@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.12.0] - 2027-01-01
+
 - The library now exports `auditPairs(dir, manifest)`, a read-only completeness check for planned paired comparisons (#308). It accounts for every declared case and arm, treats a `retryOf` chain as one sample, and names why a pair cannot be compared: a missing or duplicate arm, changed task inputs, a missing metric or cost, or different executors. `ares investigate` output is unchanged.
 - Command help, MCP descriptions, the README and the playbook now say that the literature search limit applies to each source (#310). `ares watch set` and `ares watch show` add `perRun`, the sources and maximum records of each saved query and their sum for one run. The number of records requested is unchanged.
 - `ares watch show --limit` and the `limit` input of `ares_watch_show` list fewer new candidates (1 to 500, default 500), so an MCP client can still read the runs and `perRun` when the full result is over 2 MiB (#312).
@@ -9,6 +11,12 @@
 - A value outside the accepted set or range for `lit search --source`, `--intent`, `--limit` or `--year-from`, or `lit list --status` or `--limit` now exits 2 with a usage hint, as documented for usage errors. Values these checks already refused used to exit 1. The messages are unchanged. The new `watch show --limit` follows the same rule. A `--year-from` within 1000..2100 but after the saved scope's `yearTo` is a conflict with the study and still exits 1. `lit list --status ""` is refused the same way instead of listing every status (#312).
 - `ares_lit_search` with `source: "kci"` now works over MCP. The server dropped `KCI_API_KEY` from the session environment, so the search was refused even when the key was set. `ares manifest --json` adds `KCI_API_KEY` to `mcp.env`, the list a host uses to decide which variables to pass (#314).
 - `ares init` now refuses `--mode ""` and `--autonomy ""`. An empty value used to create a study with the default. Any value outside the accepted set exits 2 with a usage hint and creates nothing. Unknown values used to exit 1, and the `--autonomy` message now names the option and its four values instead of pointing at `ares autonomy set` (#315).
+
+### N-1 compatibility with 0.11.0
+
+- **CLI** All 112 command names from published 0.11.0 remain and their usage forms still apply. `watch show` adds the optional `--limit 1..500`. Scripts that relied on an empty `lit search --source`, `lit list --status`, `init --mode` or `init --autonomy` must omit the option instead. Scripts that test for exit 1 on a refused option value must accept 2 for the options listed above.
+- **MCP tools** All 107 tool names and `readOnly` values are unchanged. `ares_watch_show` adds the optional `limit` input, and it and `ares_watch_set` add `perRun` to their results. A host that keeps its own copy of `mcp.env` must refresh it after the upgrade and reconnect to pass `KCI_API_KEY`.
+- **Study and ledger formats** Study v2 and ledger event v1 are unchanged. The candidate read 0.11.0 survey and experiment studies and ledgers without rewriting them. In 0.11.0, `status` and `lit list` ran on a candidate study whose card has passages, and both versions read each other's harness rounds. Neither changed stored bytes.
 
 ## [0.11.0] - 2026-12-23
 
