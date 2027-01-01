@@ -992,8 +992,10 @@ export function watchRunDetached(dirArg: string, ctx: Ctx, track?: (completion: 
 }
 /** `limit` bounds only the listed new candidates; their total, the config, runs and perRun are always complete. */
 export function watchShow(dirArg: string, options: { limit?: number } = {}) {
-  const { dir } = openStudy(dirArg), shown = showWatch(dir);
-  return { ...shown, perRun: shown.config && watchPerRun(shown.config, watchScope(dir)), newCandidates: list(dir, { status: "new", limit: options.limit ?? 500 }) };
+  const { dir } = openStudy(dirArg);
+  // list checks the limit, so a bad one is refused before a saved config that cannot be read
+  const newCandidates = list(dir, { status: "new", limit: options.limit ?? 500 }), shown = showWatch(dir);
+  return { ...shown, perRun: shown.config && watchPerRun(shown.config, watchScope(dir)), newCandidates };
 }
 
 function consoleHome(env: NodeJS.ProcessEnv): string {

@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { ROLE_SGR, cellWidth, paint } from "@staix/cli-output";
@@ -56,6 +57,9 @@ test("an option value outside its set or range is a usage error in text and JSON
     expect(refused.stderr).toContain(message); expect(refused.stderr).toContain("\nUsage: ares ");
   }
   const noScope = invoke(search); expect(noScope.code).toBe(1); expect(noScope.stderr).not.toContain("Usage: ares ");
+  mkdirSync(join(dir, "literature"), { recursive: true }); writeFileSync(join(dir, "literature", "watch.json"), '{"v":2}\n');
+  expect(invoke(["watch", "show", dir, "--limit", "501"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--limit: 1..500") });
+  expect(invoke(["watch", "show", dir])).toMatchObject({ code: 1, stderr: expect.stringContaining("unsupported version") });
 });
 
 test("usage and operational failures stay on stderr and preserve the next step", () => {

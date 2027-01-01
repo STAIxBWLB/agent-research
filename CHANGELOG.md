@@ -6,7 +6,7 @@
 - Command help, MCP descriptions, the README and the playbook now say that the literature search limit applies to each source (#310). `ares watch set` and `ares watch show` add `perRun`, the sources and maximum records of each saved query and their sum for one run. The number of records requested is unchanged.
 - `ares watch show --limit` and the `limit` input of `ares_watch_show` list fewer new candidates (1 to 500, default 500), so an MCP client can still read the runs and `perRun` when the full result is over 2 MiB (#312).
 - `ares lit search --source ""` is now refused like any other unknown source. It used to search the scope defaults or all sources (#312).
-- A value outside the accepted set or range for `lit search --source`, `--intent`, `--limit` or `--year-from`, `lit list --status` or `--limit`, or `watch show --limit` now exits 2 with a usage hint, as documented for usage errors. It used to exit 1. The messages are unchanged. A `--year-from` within 1000..2100 but after the saved scope's `yearTo` is a conflict with the study and still exits 1. `lit list --status ""` is refused the same way instead of listing every status (#312).
+- A value outside the accepted set or range for `lit search --source`, `--intent`, `--limit` or `--year-from`, or `lit list --status` or `--limit` now exits 2 with a usage hint, as documented for usage errors. Values these checks already refused used to exit 1. The messages are unchanged. The new `watch show --limit` follows the same rule. A `--year-from` within 1000..2100 but after the saved scope's `yearTo` is a conflict with the study and still exits 1. `lit list --status ""` is refused the same way instead of listing every status (#312).
 
 ## [0.11.0] - 2026-12-23
 
