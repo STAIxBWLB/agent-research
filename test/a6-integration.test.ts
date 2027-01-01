@@ -65,10 +65,11 @@ test("A6 MCP discovery grants only local reads and schemas enforce bounded close
 
 test("watch config, no-op and read-only show have CLI/MCP parity", async () => {
   const f = await fixture();
-  expect(await call(f.server, "ares_watch_set", { study: f.dir, watch })).toEqual({ config: watch, changed: true });
+  const perRun = { queries: watch.queries.map(({ id }) => ({ id, sources: ["openalex"], limitPerSource: 20, maxRecords: 20 })), maxRecords: 40 };
+  expect(await call(f.server, "ares_watch_set", { study: f.dir, watch })).toEqual({ config: watch, changed: true, perRun });
   const before = journal(f.dir), bytes = readFileSync(watchPath(f.dir));
   const cli = await run(["watch", "set", f.dir, "--file", "-", "--json"], f.env, { http: f.http.http, runner: f.runner.runner, readStdin: async () => JSON.stringify(watch) });
-  expect(JSON.parse(cli.text)).toEqual({ config: watch, changed: false });
+  expect(JSON.parse(cli.text)).toEqual({ config: watch, changed: false, perRun });
   expect(await call(f.server, "ares_watch_set", { study: f.dir, watch })).toEqual(JSON.parse(cli.text));
   await expect(call(f.server, "ares_watch_set", { study: f.dir, watch: { ...watch, unknown: true } })).rejects.toThrow("unknown field");
   const untrimmedTooLong = { v: 1, queries: [{ id: "long", query: "x".repeat(501) }] };
