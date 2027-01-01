@@ -477,7 +477,7 @@ async function execute(args: string[], env: NodeJS.ProcessEnv, io: Io, output: C
     case "lit list": {
       count(spec, positional, 1);
       const limit = integer(flags["--limit"], "--limit");
-      result = ops.list(positional[0]!, { ...(str("--status") ? { status: str("--status")! } : {}), ...(limit !== undefined ? { limit } : {}) });
+      result = ops.list(positional[0]!, { ...(str("--status") !== undefined ? { status: str("--status")! } : {}), ...(limit !== undefined ? { limit } : {}) });
       break;
     }
     case "lit screen": {

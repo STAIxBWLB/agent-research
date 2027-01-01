@@ -329,10 +329,10 @@ async function searchLocked(dirArg: string, query: string, options: { source?: s
   const intent = options.intent === undefined ? undefined : validateIntent(options.intent);
   const source = options.source;
   if (source !== undefined && source !== "all" && source !== "kci" && !SOURCES.includes(source as SourceName)) throw new OptionValueError("--source: openalex, s2, arxiv, kci or all");
-  if (source === "kci" && !ctx.http.env.KCI_API_KEY?.trim()) throw new Error(`--source kci: ${KCI_KEY_HELP}`);
   const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new OptionValueError("--limit: 1..50");
   if (options.yearFrom !== undefined && (!Number.isSafeInteger(options.yearFrom) || options.yearFrom < 1000 || options.yearFrom > 2100)) throw new OptionValueError("--year-from: year 1000..2100");
+  if (source === "kci" && !ctx.http.env.KCI_API_KEY?.trim()) throw new Error(`--source kci: ${KCI_KEY_HELP}`);
   const sc = readScope(dir);
   if (!sc) throw new Error("gate scope: no scope yet (run ares scope)");
   const yearFrom = options.yearFrom ?? sc.yearFrom;

@@ -46,7 +46,8 @@ test("an option value outside its set or range is a usage error in text and JSON
   const search = ["lit", "search", dir, "query"], cases: [string[], string][] = [
     [[...search, "--source", ""], "--source: openalex, s2, arxiv, kci or all"], [[...search, "--source", "unknown"], "--source: openalex, s2, arxiv, kci or all"],
     [[...search, "--intent", "unknown"], "--intent: unknown query intent"], [[...search, "--limit", "51"], "--limit: 1..50"], [[...search, "--year-from", "999"], "--year-from: year 1000..2100"],
-    [["lit", "list", dir, "--status", "unknown"], "--status: new, included or excluded"], [["lit", "list", dir, "--limit", "501"], "--limit: 1..500"],
+    [[...search, "--source", "kci", "--limit", "51"], "--limit: 1..50"], [[...search, "--source", "kci", "--year-from", "999"], "--year-from: year 1000..2100"],
+    [["lit", "list", dir, "--status", ""], "--status: new, included or excluded"], [["lit", "list", dir, "--status", "unknown"], "--status: new, included or excluded"], [["lit", "list", dir, "--limit", "501"], "--limit: 1..500"],
     [["watch", "show", dir, "--limit", "0"], "--limit: 1..500"], [["watch", "show", dir, "--limit", "501"], "--limit: 1..500"],
   ];
   for (const [args, message] of cases) for (const json of [[], ["--json"]]) {
