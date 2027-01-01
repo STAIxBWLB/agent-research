@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import * as ops from "../src/commands.ts";
 import { run } from "../src/cli.ts";
-import { createAresMcp } from "../src/mcp-tools.ts";
+import { createAresMcp, createSessionMcp } from "../src/mcp-tools.ts";
 import { loadCandidates, isVerified } from "../src/lit/candidates.ts";
 import { parseKci } from "../src/lit/sources.ts";
 import { readLedger } from "../src/study.ts";
@@ -73,6 +73,24 @@ test("a missing KCI_API_KEY refuses, names the variable, and records nothing; al
   const all = await ops.search(keyed.dir, "q", { source: "all" }, keyed.ctx);
   expect(all.sources.map(row => row.source)).toEqual(["openalex", "s2", "arxiv"]);
   expect(keyed.fake.requested.some(row => row.url.startsWith(KCI))).toBe(false);
+});
+
+test("an MCP session passes KCI_API_KEY to the source and refuses before any request without it", async () => {
+  const { dir } = await study([], {}), requested: string[] = [];
+  // No injected Http: the server must build its client from the filtered session environment.
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: unknown) => { requested.push(String(input)); return new Response(kciXml([withDoi])); }, { preconnect() {} }));
+  try {
+    const server = createSessionMcp(), search = { study: dir, query: "q", source: "kci" };
+    const context = (env: NodeJS.ProcessEnv) => ({ sessionId: "synthetic-session", cwd: dir, env: { HOME: dir, ...env } });
+    await expect(server.handlers.ares_lit_search!(search, context({}))).rejects.toThrow("KCI_API_KEY is not set");
+    expect(requested).toHaveLength(0);
+    const result = JSON.stringify(await server.handlers.ares_lit_search!(search, context({ KCI_API_KEY: KEY })));
+    expect(requested).toHaveLength(1);
+    expect(requested[0]).toStartWith(KCI);
+    expect(new URL(requested[0]!).searchParams.get("key")).toBe(KEY);
+    for (const text of [result, studyText(dir)]) expect(text).not.toContain(KEY);
+  } finally { fetched.mockRestore(); }
+  expect(ops.manifest().mcp.env).toContain("KCI_API_KEY");
 });
 
 test("KCI 429 retries then skips with a warning naming host and status only", async () => {

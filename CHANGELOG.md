@@ -7,6 +7,7 @@
 - `ares watch show --limit` and the `limit` input of `ares_watch_show` list fewer new candidates (1 to 500, default 500), so an MCP client can still read the runs and `perRun` when the full result is over 2 MiB (#312).
 - `ares lit search --source ""` is now refused like any other unknown source. It used to search the scope defaults or all sources (#312).
 - A value outside the accepted set or range for `lit search --source`, `--intent`, `--limit` or `--year-from`, or `lit list --status` or `--limit` now exits 2 with a usage hint, as documented for usage errors. Values these checks already refused used to exit 1. The messages are unchanged. The new `watch show --limit` follows the same rule. A `--year-from` within 1000..2100 but after the saved scope's `yearTo` is a conflict with the study and still exits 1. `lit list --status ""` is refused the same way instead of listing every status (#312).
+- `ares_lit_search` with `source: "kci"` now works over MCP. The server dropped `KCI_API_KEY` from the session environment, so the search was refused even when the key was set. `ares manifest --json` adds `KCI_API_KEY` to `mcp.env`, the list a host uses to decide which variables to pass (#314).
 
 ## [0.11.0] - 2026-12-23
 
